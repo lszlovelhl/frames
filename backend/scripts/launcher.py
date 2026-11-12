@@ -271,17 +271,28 @@ def cmd_start(args) -> int:
         return finish(args, result)
     result["python"] = python
 
-    # 3) 端口检查
+    # 3) 端口检查（未显式指定端口时自动顺延，最多尝试 10 个）
     if not port_free(port):
         holder = listening_pid(port)
         say(
-            "ERROR",
+            "WARN",
             "端口被占用",
             f"{port}" + (f"  占用进程 PID={holder}" if holder else ""),
         )
-        say("INFO", "修复建议", f"改用其他端口：--port {port + 1}，或先关闭占用进程")
-        result["error"] = "port_in_use"
-        return finish(args, result)
+        if getattr(args, "port_explicit", False):
+            say("ERROR", "端口", f"{port} 已被占用（显式指定，不自动改）")
+            say("INFO", "修复建议", f"改用其他端口：--port {port + 1}，或先关闭占用进程")
+            result["error"] = "port_in_use"
+            return finish(args, result)
+        alt = next((p for p in range(port + 1, port + 11) if port_free(p)), None)
+        if alt is None:
+            say("ERROR", "端口", f"{port}~{port + 10} 均被占用")
+            result["error"] = "port_in_use"
+            return finish(args, result)
+        say("INFO", "自动换端口", f"{port} 被占，改用 {alt}")
+        port = alt
+        args.port = alt
+        result["port"] = alt
     say("OK", "端口", f"{port} 可用（127.0.0.1）")
 
     # 4) 前端界面
@@ -561,6 +572,7 @@ def resolve_port(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    args.port_explicit = args.port is not None
     args.port = resolve_port(args)
     try:
         return {

@@ -558,6 +558,17 @@ export interface BillingAccountResp {
   }>;
 }
 
+export interface QualityOverviewItem {
+  job_id: string;
+  video_id: string;
+  status: string;
+  script_score: number | null;
+  lib_total: number;
+  lib_draft: number;
+  lib_avg: number | null;
+  overall: { score: number; draft: boolean; checked: number } | null;
+}
+
 export const api = {
   health: () => request<{ database: string }>("/api/health/db"),
   models: () => request<{ items: AiModelInfo[]; configured: boolean }>("/api/ai/models"),
@@ -573,6 +584,8 @@ export const api = {
     }),
   /** 进行中 + 最近完成的拆解任务（常驻进度面板） */
   activeAnalyses: () => request<{ items: AnalysisJobItem[] }>("/api/analyses/active"),
+  /** 拆解质量总览：每条任务的成稿分与元素库覆盖情况 */
+  qualityOverview: () => request<{ items: QualityOverviewItem[] }>("/api/analyses/quality-overview"),
 
   getAnalysis: (analysisId: string) => request<AnalysisResult>(`/api/analyses/${analysisId}`),
   getVideoDetail: (videoId: string) =>

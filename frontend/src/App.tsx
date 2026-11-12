@@ -8,6 +8,7 @@ import LibraryView from "./views/LibraryView";
 import ElementsView from "./views/ElementsView";
 import CreateView from "./views/CreateView";
 import UsageView from "./views/UsageView";
+import QualityView from "./views/QualityView";
 import ModelsView from "./views/ModelsView";
 import SettingsView from "./views/SettingsView";
 import AccountsView from "./views/AccountsView";
@@ -44,6 +45,7 @@ type ViewKey =
   | "products"
   | "prompts"
   | "usage"
+  | "quality"
   | "models"
   | "accounts"
   | "settings"
@@ -60,6 +62,7 @@ const NAV_GROUPS: Array<{ group: string; items: NavItem[] }> = [
       { key: "breakdown", label: "新建拆解", icon: IconCreate, hint: "新建素材并跑拆解" },
       { key: "library", label: "拆解库", icon: IconLibrary, hint: "历史素材与拆解结果" },
       { key: "create", label: "创作台", icon: IconSparkles, hint: "对话式创作 · 生成脚本" },
+      { key: "quality", label: "拆解质量", icon: IconUsage, hint: "成稿分 · 元素覆盖 · 能不能直接用" },
     ],
   },
   {
@@ -227,6 +230,7 @@ function AppInner() {
       {view === "memory" && <MemoryCenter />}
       {view === "prompts" && <PromptsView />}
       {view === "usage" && <UsageView />}
+      {view === "quality" && <QualityView />}
       {view === "models" && <ModelsView />}
       {view === "accounts" && <AccountsView />}
       {view === "collection" && <CollectionView />}
