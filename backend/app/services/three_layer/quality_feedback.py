@@ -162,15 +162,23 @@ async def collect_job_quality(
 
 async def quality_overview(db: AsyncSession, limit: int = 20) -> list[dict[str, Any]]:
     """最近拆解任务的质量看板（只读）：job 状态 + script 质量 + 积木 draft 数。"""
+    # 多取一些候选，再按视频去重，避免同一素材重复提交把看板刷满
     stmt: Select = (
         select(M.BreakdownJob)
         .order_by(M.BreakdownJob.created_at.desc())
-        .limit(limit)
+        .limit(min(limit * 3, 300))
     )
     res = await db.execute(stmt)
     jobs = res.scalars().all()
     out: list[dict[str, Any]] = []
+    seen_videos: set[str] = set()
     for job in jobs:
+        if len(out) >= limit:
+            break
+        vid = str(job.video_id)
+        if vid in seen_videos:  # 同一视频只保留最近一次
+            continue
+        seen_videos.add(vid)
         try:
             agg = await collect_job_quality(db, job)
             out.append(
