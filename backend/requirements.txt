@@ -30,3 +30,18 @@ faster-whisper==1.2.1
 # 向量计算（embedding.py / breakdown_index.py 模块级 import：numpy 余弦 + float32 BLOB
 # 序列化；版本与 requirements-test.txt 对齐 2.5.4）
 numpy==2.5.4
+# 以下 5 项此前遗漏，代码中为模块级 import（缺任一项后端无法启动或建表失败）：
+#   bcrypt     app/services/auth.py 顶层 import
+#   playwright app/services/hotlist_playwright.py 顶层 import
+#   alembic    数据库迁移（backend/migrations）
+#   pillow     app/media/frames.py 抽帧
+#   zhconv     app/services/zh.py 繁简转换
+bcrypt==5.0.0
+pillow==13.0.0
+zhconv==1.4.3
+playwright==1.65.2
+alembic==1.20.1
+
+# —— 可选：人声/BGM 分离 ——
+# 依赖见 backend/requirements-optional-demucs.txt（Intel macOS 需锁 torch==2.2.2 + numpy<2，
+# 与上面的 numpy==2.5.4 存在 ABI 冲突，故不并入本文件）。未装时 audiofeat.split_bgm 自动降级。

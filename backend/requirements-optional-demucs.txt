@@ -1,0 +1,18 @@
+# 可选依赖：人声/BGM 分离（demucs），仅 Intel(x86_64) macOS 需要版本锁
+#
+# 背景（2026-11-15 实测）：
+#   1. torch 官方 macOS x86_64 轮子止步于 2.2.2，且该版本最高只到 cp312；
+#   2. torch 2.2.2 是面向 numpy 1.x 编译的，与主 requirements 的 numpy==2.5.4
+#      存在 ABI 冲突（运行时报 "Numpy is not available"），而 demucs 的音频加载
+#      (demucs/audio.py → torch.from_numpy) 必经该路径，故必须 numpy<2；
+#   3. Apple Silicon 不受此限：直接用新版 torch 即可，无需本文件。
+#
+# 用法（仅当需要 split_bgm 时）：
+#   uv pip install --python .venv/bin/python -r requirements-optional-demucs.txt
+#
+# 注意：装完会把 numpy 降到 1.26.4；若之后重跑主 requirements，
+#       numpy 会被升回 2.5.4 并再次压垮 demucs，需重新执行本文件。
+torch==2.2.2
+torchaudio==2.2.2
+demucs==4.0.1
+numpy==1.26.4
