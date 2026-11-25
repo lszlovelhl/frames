@@ -3,9 +3,10 @@ import json
 import logging
 import urllib.request
 
+from app.core.config import GLM_API_KEY
+
 logger = logging.getLogger(__name__)
 
-GLM_API_KEY = "d2bfe44483624780bb196486d2594cf6.zd0D6UARdQUeWZXq"
 GLM_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
 
 
