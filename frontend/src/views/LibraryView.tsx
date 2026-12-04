@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type AnalysisResult, type VideoItem } from "../api";
 import VideoBreakdown from "../components/VideoBreakdown";
 import { LayerBadge, LayersRail } from "../components/ResultPanels";
+import ExportMenu from "../components/ExportMenu";
 
 interface Props {
   focusVideoId?: string | null;
@@ -457,7 +458,10 @@ export default function LibraryView({ focusVideoId, onFocusConsumed, onCreateWit
                   <div className="truncate text-sm font-medium text-[var(--text-1)]">{selected?.title}</div>
                   <div className="text-[11px] text-[var(--text-3)]">拆解 #{result.id.slice(0, 8)}</div>
                 </div>
-                <LayersRail r={result} />
+                <div className="flex shrink-0 items-center gap-2">
+                  <LayersRail r={result} />
+                  <ExportMenu analysisId={result.id} />
+                </div>
               </div>
               <VideoBreakdown video={selected!} result={result} onCreateWithElements={onCreateWithElements} />
             </div>
