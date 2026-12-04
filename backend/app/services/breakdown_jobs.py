@@ -14,12 +14,14 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app import models as M
-from app.db import SessionLocal
+from app.db import SessionLocal, engine
 from app.media.resilience import classify_exception, reason_code
 from app.services import billing
+from app.services.job_watchdog import mark_failed as mark_failed_direct
+from app.services.job_watchdog import run_guarded
 from app.services.media_prep import ensure_media, subtitle_for_breakdown
 from app.services.analysis import (
     build_media_brief,
@@ -226,7 +228,14 @@ async def _worker(idx: int) -> None:
     while True:
         job_id = await q.get()
         try:
-            await process(job_id)
+            budget, why = await _budget_of(job_id)
+            ok, _ = await run_guarded(
+                lambda: process(job_id),
+                budget=budget,
+                on_timeout=lambda: mark_failed_direct(engine, job_id, why),
+            )
+            if not ok:
+                logger.error("job=%s 判超时（%ss）：%s", job_id, budget, why)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 单条失败不影响队列
@@ -234,6 +243,30 @@ async def _worker(idx: int) -> None:
         finally:
             _pending.discard(job_id)
             q.task_done()
+
+
+async def _budget_of(job_id: str) -> tuple[int, str]:
+    """取该任务的时长预算与超时原因文案（独立连接读，不占主 session）。"""
+    from app.services.job_watchdog import budget_seconds, timeout_reason
+
+    try:
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT j.stage, j.message, v.duration_ms FROM breakdown_jobs j "
+                        "LEFT JOIN videos v ON v.id = j.video_id WHERE j.id = :i"
+                    ),
+                    {"i": str(job_id)},
+                )
+            ).first()
+    except Exception:  # noqa: BLE001 读不到就用保底预算，不能让任务因为查时长失败而不跑
+        logger.warning("读取任务时长失败，使用保底预算：job=%s", job_id, exc_info=True)
+        row = None
+    duration = int(row[2] or 0) if row else 0
+    budget = budget_seconds(duration)
+    reason = timeout_reason(row[0] if row else None, row[1] if row else None, budget)
+    return budget, reason
 
 
 async def _postprocess(db, job, video, result) -> None:
