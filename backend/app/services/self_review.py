@@ -19,10 +19,13 @@ import asyncio
 import json
 import logging
 import re
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import text as sa_text
+
+from app import models as M
 
 logger = logging.getLogger(__name__)
 
@@ -94,14 +97,27 @@ def _parse_review(raw: str) -> dict:
         return {"score": score, "issues": ["自检输出未按格式返回"], "verdict": "需人工复核"}
 
 
+async def _load_script(db, script_id):
+    """按 id 取 ScriptScript（ORM）。
+
+    为什么不写裸 SQL 按 id 比对：id 列是 Uuid 类型，SQLite 落库为
+    32 位**无横线** hex，而 text() 的字符串参数不做类型转换，带横线的字符串永远
+    匹配不上。这条链路上曾因此全部静默失效（自检 / 摘要修订 / 闸门修订都变成空跑，
+    而且被 try/except 吞掉，日志里连报错都没有）。
+    """
+    try:
+        sid = uuid.UUID(str(script_id))
+    except (ValueError, AttributeError, TypeError):
+        return None
+    return await db.get(M.ScriptScript, sid)
+
+
 async def run_self_review(db, script_id: str) -> dict:
     """对已生成拆解脚本做一次自检。返回 {score, issues, verdict, flag}。"""
-    row = (await db.execute(sa_text(
-        "SELECT title, core_idea, summary, quality_score FROM script_script WHERE id=:sid"
-    ), {"sid": script_id})).fetchone()
-    if not row:
+    obj = await _load_script(db, script_id)
+    if obj is None:
         return {}
-    title, core_idea, summary, q = (row[0] or ""), (row[1] or ""), (row[2] or ""), row[3]
+    title, core_idea, summary, q = (obj.title or ""), (obj.core_idea or ""), (obj.summary or ""), obj.quality_score
 
     prompt = (
         "你是资深短视频拆解质检员，任务是给一份 AI 拆解报告挑毛病。\n"
@@ -133,10 +149,9 @@ async def run_self_review(db, script_id: str) -> dict:
         "verdict": review["verdict"][:120],
         "model_score": q,
     }
-    await db.execute(sa_text(
-        "UPDATE script_script SET self_review=:r, quality_flag=:f, updated_at=CURRENT_TIMESTAMP "
-        "WHERE id=:sid"
-    ), {"r": json.dumps(payload, ensure_ascii=False), "f": flag, "sid": script_id})
+    obj.self_review = json.dumps(payload, ensure_ascii=False)
+    obj.quality_flag = flag
+    await db.flush()
     logger.info("自检完成：script=%s score=%s flag=%s", script_id[:8], score, flag)
     payload["flag"] = flag
     return payload
@@ -145,10 +160,8 @@ async def run_self_review(db, script_id: str) -> dict:
 async def run_self_review_if_new(db, script_id: str) -> None:
     """拆解完成钩子：已有自检结果则跳过（幂等），否则执行。"""
     try:
-        row = (await db.execute(sa_text(
-            "SELECT self_review FROM script_script WHERE id=:sid"
-        ), {"sid": script_id})).fetchone()
-        if row and row[0]:
+        obj = await _load_script(db, script_id)
+        if obj is None or obj.self_review:
             return
         review = await run_self_review(db, script_id)
         await db.commit()
@@ -188,12 +201,10 @@ def _coerce_plain_text(raw: str, limit: int = 400) -> str:
 async def regenerate_summary_if_flagged(db, script_id: str, review: dict) -> None:
     """自检不合格时，基于问题清单自动重写拆解摘要（修订而非假装完美）。"""
     try:
-        row = (await db.execute(sa_text(
-            "SELECT title, core_idea, summary FROM script_script WHERE id=:sid"
-        ), {"sid": script_id})).fetchone()
-        if not row:
+        obj = await _load_script(db, script_id)
+        if obj is None:
             return
-        title, core_idea, summary = (row[0] or ""), (row[1] or ""), (row[2] or "")
+        title, core_idea, summary = (obj.title or ""), (obj.core_idea or ""), (obj.summary or "")
         issues = "；".join(review.get("issues", [])[:4])
         prompt = (
             "你是资深短视频拆解专家。上一版拆解被质检挑出了这些问题：\n"
@@ -210,18 +221,13 @@ async def regenerate_summary_if_flagged(db, script_id: str, review: dict) -> Non
         # 清洗：模型偶发输出 JSON/围栏片段 → 统一转纯文本摘要
         new_summary = _coerce_plain_text(new_summary, limit=400)
         # 更新摘要并记录修订痕迹（不假装重拆，透明标注）
-        await db.execute(sa_text(
-            "UPDATE script_script SET summary=:s, self_review=:r, updated_at=CURRENT_TIMESTAMP WHERE id=:sid"
-        ), {
-            "s": new_summary,
-            "r": json.dumps({
-                **review,
-                "regenerated": True,
-                "regenerated_at": datetime.now(UTC).isoformat(),
-                "prev_summary": summary[:120],
-            }, ensure_ascii=False),
-            "sid": script_id,
-        })
+        obj.summary = new_summary
+        obj.self_review = json.dumps({
+            **review,
+            "regenerated": True,
+            "regenerated_at": datetime.now(UTC).isoformat(),
+            "prev_summary": summary[:120],
+        }, ensure_ascii=False)
         await db.commit()
         logger.info("自检 flagged → 摘要已自动修订：script=%s", script_id[:8])
     except Exception as e:
@@ -244,13 +250,22 @@ async def revise_summary_on_gate(db, script_id: str, gate: dict) -> dict:
         "reason": "",
     }
     try:
-        row = (await db.execute(sa_text(
-            "SELECT title, core_idea, summary, self_review FROM script_script WHERE id=:sid"
-        ), {"sid": script_id})).fetchone()
-        if not row:
+        # 必须走 ORM：id 列是 Uuid 类型，SQLite 落库为 32 位无横线 hex。
+        # 原先用裸 SQL 按 id 比对、参数传带横线的 str(uuid)，永远查不到记录，
+        # 整个"闸门定向修订"实际是死路径（永远返回"script 记录不存在"）。
+        try:
+            sid_uuid = uuid.UUID(str(script_id))
+        except (ValueError, AttributeError, TypeError):
+            result["reason"] = f"script_id 不是合法 UUID：{script_id!r}"
+            return result
+        obj = await db.get(M.ScriptScript, sid_uuid)
+        if obj is None:
             result["reason"] = "script 记录不存在"
             return result
-        title, core_idea, summary, prev_self = row[0] or "", row[1] or "", row[2] or "", row[3]
+        title = obj.title or ""
+        core_idea = obj.core_idea or ""
+        summary = obj.summary or ""
+        prev_self = obj.self_review
 
         issues = [str(i) for i in (gate.get("issues") or [])][:6]
         fixes = [str(f) for f in (gate.get("fixes") or [])][:6]
@@ -284,13 +299,9 @@ async def revise_summary_on_gate(db, script_id: str, gate: dict) -> dict:
             "new_len": len(new_summary),
             "regenerated_at": datetime.now(UTC).isoformat(),
         }
-        await db.execute(sa_text(
-            "UPDATE script_script SET summary=:s, self_review=:r, updated_at=CURRENT_TIMESTAMP WHERE id=:sid"
-        ), {
-            "s": new_summary,
-            "r": json.dumps(merged, ensure_ascii=False),
-            "sid": script_id,
-        })
+        obj.summary = new_summary
+        obj.self_review = json.dumps(merged, ensure_ascii=False)
+        await db.flush()
         result.update(
             ok=True,
             rounds=GATE_REVISION_MAX_ROUNDS,

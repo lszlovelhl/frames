@@ -31,6 +31,14 @@ cd frontend && npm run build             # 前端必须能构建通过
    旧的没有 level 字段的条目按 strong 兼容处理。
 4. 创作类输出不许有"凭空生成剧情"的路径。所有剧情必须有素材来源。
 5. 前端不许直连模型 API，一律走后端。
+6. **主键是 `Uuid` 列的，不许用裸 SQL 加字符串参数比 id。**
+   SQLite 落库是 32 位**无横线** hex，`text()` 的字符串参数不做类型转换，
+   传 `str(uuid)`（带横线）**永远匹配不上**，而且不会报错——只会静默返回空结果。
+   一律走 ORM（`db.get(Model, uuid.UUID(s))`）或带类型列的 `select(...)`。
+   已因此踩过三次：`stage1_anchor` 的落库验证每次成功都误报"commit 可能失败"；
+   `self_review` 的自检 / 摘要重生成 / 闸门定向修订三条路径**全部空跑且无日志**
+   （调用方都有 try/except 兜底，把问题彻底吞了）。回归测试见
+   `tests/test_self_review_lookup.py`，里面有结构断言直接禁出现该写法。
 
 ## 3. 双模型编排协议（DeepSeek × Qwen）
 

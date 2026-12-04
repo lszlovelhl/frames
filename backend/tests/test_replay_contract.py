@@ -120,6 +120,32 @@ def test_闸门分数漂移判程度(contract):
     assert r["level"] == "degree"
 
 
+def test_闸门单项检查翻转判语义(contract):
+    """单项 check 翻 false→true，即使整体 passed 没变，也必须判语义。
+
+    实测漏洞：契约里 checks[*] 属于 degree，而它是前缀匹配，
+    会把 checks[2].passed 一并吃掉 —— 于是"某条质量要求不再满足、
+    但总分仍过线"的情况被当成程度变化批量放行。
+    """
+    r = contract.classify(
+        "gate",
+        {"passed": True, "checks": [{"key": "a", "passed": True}, {"key": "b", "passed": False}]},
+        {"passed": True, "checks": [{"key": "a", "passed": True}, {"key": "b", "passed": True}]},
+    )
+    assert r["level"] == "semantic"
+    assert "checks[1].passed" in r["semantic"]
+
+
+def test_闸门检查项文案变化仍判程度(contract):
+    """checks[*].passed 被提成语义，不能把 detail 文案也一起提上去。"""
+    r = contract.classify(
+        "gate",
+        {"passed": True, "checks": [{"key": "a", "passed": True, "detail": "旧说明"}]},
+        {"passed": True, "checks": [{"key": "a", "passed": True, "detail": "新说明"}]},
+    )
+    assert r["level"] == "degree"
+
+
 def test_阈值调整判程度(contract):
     """改阈值是有意改动，不是回归；但结论仍由 passed 决定。"""
     r = contract.classify(
