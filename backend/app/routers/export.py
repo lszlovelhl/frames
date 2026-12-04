@@ -220,12 +220,30 @@ def _stage_type(
     is_first: bool = False,
     global_turn_ratio: float = 0.0,
     global_avg_intensity: float = 0.0,
+    seg_votes: list[tuple[str, int]] | None = None,
 ) -> str:
     """阶段级类型判定：阶段有二三十句，按比例判比在碎段上判靠谱。
 
     阈值走「相对全片」而不是写死常数：转折密度要显著高于全片平均才算转折，
     否则一部片子里转折句本来就多时，每个阶段都会被标成转折。
+
+    seg_votes 是组内库段的（seg_type, 句数）票数：新链路里模型已经给出段类型，
+    聚合阶段不该把它丢掉；某类占到本组句数四成以上就直接认它，否则再走句级判定。
     """
+    if seg_votes:
+        total_votes = sum(n for _, n in seg_votes) or 1
+        tally: dict[str, int] = {}
+        for name, n in seg_votes:
+            if name in ("钩子", "转折", "冲突", "高潮", "CTA"):
+                tally[name] = tally.get(name, 0) + n
+        # 类型跟着「讲得最多的那类」走，和标题口径一致，避免出现「CTA」配转折标题。
+        if is_first and tally.get("钩子"):
+            return "钩子"
+        if tally:
+            priority = {"CTA": 0, "转折": 1, "冲突": 2, "高潮": 3, "钩子": 4}
+            top = max(tally.items(), key=lambda kv: (kv[1], -priority.get(kv[0], 9)))
+            if top[1] / total_votes >= 0.4:
+                return top[0]
     sents = [
         m for m in members
         if (m.get("quote") or "").strip() and not _looks_broken(m.get("quote"))
@@ -288,6 +306,8 @@ def _group_stages(
     groups: list[dict[str, Any]] = []
     cur: dict[str, Any] = {
         "seg_types": [],
+        "votes": [],
+        "titles": [],
         "start_ms": segments[0].get("start_ms"),
         "end_ms": segments[0].get("end_ms"),
         "sentences": [],
@@ -303,7 +323,17 @@ def _group_stages(
             is_first=not groups,
             global_turn_ratio=g_turn,
             global_avg_intensity=g_int,
+            seg_votes=cur["votes"],
         )
+        # 主题优先用库段标题（新链路模型给的是「高分高刷是数字游戏吗」这类概括），
+        # 标题缺失时才退回首句引用——首句只是原文，不是概括。
+        title = ""
+        for text, weight in sorted(cur["titles"], key=lambda x: -x[1]):
+            if not text or _looks_broken(text):
+                continue
+            title = text.strip().strip("「」“”").rstrip("。！？，、；：")
+            if title:
+                break
         quote = ""
         for sent in cur["sentences"]:
             if not _looks_broken(sent.get("quote")):
@@ -318,11 +348,19 @@ def _group_stages(
                 "type": dominant,
                 "start_ms": cur["start_ms"],
                 "end_ms": cur["end_ms"],
+                "title": title,
                 "quote": quote,
                 "count": len(cur["sentences"]),
             }
         )
-        cur = {"seg_types": [], "start_ms": None, "end_ms": None, "sentences": []}
+        cur = {
+            "seg_types": [],
+            "votes": [],
+            "titles": [],
+            "start_ms": None,
+            "end_ms": None,
+            "sentences": [],
+        }
 
     for seg in segments:
         start = seg.get("start_ms")
@@ -342,7 +380,12 @@ def _group_stages(
             _flush()
         if not cur["seg_types"]:
             cur["start_ms"] = start
-        cur["seg_types"].append(str(seg.get("seg_type") or "").strip())
+        seg_type = str(seg.get("seg_type") or "").strip()
+        cur["seg_types"].append(seg_type)
+        cur["votes"].append((seg_type, len(members)))
+        seg_title = str(seg.get("title") or "").strip()
+        if seg_title:
+            cur["titles"].append((seg_title, len(members)))
         cur["end_ms"] = end if end is not None else cur["end_ms"]
         cur["sentences"].extend(members)
         prev_end = end if end is not None else prev_end
@@ -379,15 +422,24 @@ def _render_md(d: dict[str, Any], script_id: str) -> str:
         lines.append("")
     curve = d.get("curve") or {}
     rhythm: list[str] = []
+    _dur_s = (v.get("duration_ms") or s.get("duration_ms") or 0) / 1000
     if curve.get("peak_count") is not None or curve.get("valley_count") is not None:
         bits = []
-        if curve.get("peak_count") is not None:
-            bits.append(f"{curve['peak_count']} 个相对高点")
-        if curve.get("valley_count") is not None:
-            bits.append(f"{curve['valley_count']} 个相对低点")
-        rhythm.append("强度曲线（定长采样，非句级）" + "／".join(bits))
-    if curve.get("peak_position_ratio") is not None:
-        rhythm.append(f"最靠前的峰落在全片 {round(float(curve['peak_position_ratio']) * 100, 1)}%")
+        for key, label, unit in (
+            ("peak_count", "高点", "个高点"),
+            ("valley_count", "低点", "个低点"),
+        ):
+            n = curve.get(key)
+            if n is None:
+                continue
+            if n and _dur_s:
+                bits.append(f"{n} {unit}（约每 {_dur_s / n:.0f} 秒一个）")
+            else:
+                bits.append(f"{n} {unit}")
+        rhythm.append("强度曲线（定长采样，含逐句抖动，只看趋势）" + "／".join(bits))
+    ratio = curve.get("peak_position_ratio")
+    if ratio is not None and 0.03 <= float(ratio) <= 0.97:
+        rhythm.append(f"第一个明显高点在全片 {round(float(ratio) * 100)}% 处")
     if curve.get("shape"):
         rhythm.append(f"整体形态偏「{curve['shape']}」")
     rhythm.append(f"共 {len(sentences)} 句、{len(segments)} 段")
@@ -395,20 +447,42 @@ def _render_md(d: dict[str, Any], script_id: str) -> str:
     lines.append("")
 
     # ── 第二层：五个关键位置。表格只在这一段用，因为这里就是查表用法。
-    pool = [
+    # 抽样规则：把全片按时间切成等宽窗口，每窗挑一句最有信息量的（转折 > 钩子 > 峰），
+    # 窗内没有标记句时退到窗口中间那句。这样既铺满全片，又不会永远抓到 0:00 开场句。
+    _usable = [
         row for row in sentences
-        if (row.get("is_hook") or row.get("is_turn") or row.get("is_peak"))
-        and not _looks_broken(row.get("quote"))
+        if not _looks_broken(row.get("quote"))
+        and len(str(row.get("quote") or "").replace(" ", "")) >= 6
     ]
-    if not pool:
-        pool = [row for row in sentences if not _looks_broken(row.get("quote"))]
-    pool.sort(key=lambda r: r.get("start_ms") or 0)
-    # 沿时间等距抽样，保证「关键位置」真的铺满全片，而不是只在开头堆六条。
-    if len(pool) > 6:
-        step = len(pool) / 6
-        picks = [pool[min(int(i * step), len(pool) - 1)] for i in range(6)]
-    else:
-        picks = list(pool)
+    if not _usable:
+        _usable = [row for row in sentences if not _looks_broken(row.get("quote"))]
+    _usable.sort(key=lambda r: r.get("start_ms") or 0)
+    picks: list[dict[str, Any]] = []
+    if _usable:
+        span = max(1, len(_usable))
+        buckets = min(6, span)
+        for i in range(buckets):
+            lo = int(i * span / buckets)
+            hi = max(lo + 1, int((i + 1) * span / buckets))
+            window = _usable[lo:hi]
+            marked = [x for x in window if x.get("is_turn") or x.get("is_hook") or x.get("is_peak")]
+            ranked = sorted(
+                marked or window,
+                key=lambda x: (
+                    0 if x.get("is_turn") else 1 if x.get("is_hook") else 2,
+                    -(float(x.get("emotion_intensity") or 0)),
+                ),
+            )
+            picks.append(ranked[0])
+    seen: set[str] = set()
+    dedup: list[dict[str, Any]] = []
+    for row in picks:
+        key = str(row.get("start_ms"))
+        if key in seen:
+            continue
+        seen.add(key)
+        dedup.append(row)
+    picks = dedup
     if picks:
         lines.append(f"## 关键位置（{len(picks)} 处）")
         lines.append("")
@@ -434,21 +508,35 @@ def _render_md(d: dict[str, Any], script_id: str) -> str:
             lines.append("| 时间 | 阶段 | 这段在讲什么 | 句数 |")
             lines.append("|---|---|---|---|")
             for g in stages:
+                if g.get("title"):
+                    what = g["title"]
+                elif g.get("quote", "").startswith("（"):
+                    what = g["quote"]
+                else:
+                    what = f"「{g['quote'].rstrip('。；')}」"
+                what = what.replace("|", "｜")
                 lines.append(
                     f"| {_mmss(g['start_ms'])}–{_mmss(g['end_ms'])} | {g['type']} "
-                    f"| 「{g['quote']}」 | {g['count']} |"
+                    f"| {_cut(what, 30)} | {g['count']} |"
                 )
             lines.append("")
 
     if turns:
         lines.append("## 转折点")
         lines.append("")
-        for t in turns:
+        # 峰/谷是曲线抖动，信息量低；先摆有语义的转折（反转/悬念/冲突），峰谷只在兜底时出。
+        semantic = [t for t in turns if str(t.get("turn_type") or "") not in ("峰", "谷")]
+        shown = (semantic or list(turns))[:5]
+        for t in shown:
             note = str(t.get("note") or "").strip()
             lines.append(
                 f"- {_mmss(t.get('t_ms'))}　{t.get('turn_type') or '转折'}"
-                + (f"：{_cut(note, 50)}" if note else "")
+                + (f"：{_cut(note, 60)}" if note else "")
             )
+        rest = [t for t in turns if t not in shown and str(t.get("turn_type") or "") in ("峰", "谷")]
+        if rest and semantic:
+            dens = "、".join(_mmss(t.get("t_ms")) for t in rest[:6])
+            lines.append(f"- 另有 {len(rest)} 处曲线峰/谷（{dens}…），属采样抖动，不作结论")
         lines.append("")
 
     # ── 第四层：能直接用的元素。只要标题 + 一句人话，不要整段机制说明。
@@ -466,6 +554,7 @@ def _render_md(d: dict[str, Any], script_id: str) -> str:
     lines.append("")
     lines.append("- 关键句的「它在这里干什么」是模型判断，不是原作者的说法；")
     lines.append("- 情绪强度来自音频能量与转写语义的合成，不是观众的真实反应；")
+    lines.append("- 「原话」是语音转写原文，专有名词、品牌名可能有同音误差，引用前建议对一遍视频；")
     if broken:
         sample = "、".join(f"「{str(b.get('quote'))[:12]}」" for b in broken[:2])
         lines.append(f"- 转写有 {len(broken)} 句疑似乱码或残缺（如 {sample}），引用前请对一遍视频；")
