@@ -3,7 +3,8 @@
 背景：对话口播（美妆/剧情等）存在真实短句（如"还要放吗"4 字、"对"1 字），
 ck_script_sentence_quote CHECK (length(trim(quote)) >= 8) 会把整批 L4 flush
 拦下（IntegrityError），叠加日志异常导致 job 永久卡 running。
-短句质量已由 validate R2 soft 提示承接（quote < 8 字 → soft，不拦截）。
+短句质量已由 validate R2 soft 提示承接
+（``quote < QUOTE_MIN_CHARS``，默认 8 字 → soft，不拦截；常量见 thresholds.py）。
 
 用法：.venv/bin/python scripts/migrate_sentence_quote_check.py
 """

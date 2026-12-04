@@ -57,3 +57,6 @@ backend/backend/
 backend/scripts/tmp_*
 tmp_e2e/
 tmp_ui_check/
+
+# 三层校验回放基线样本（本地产物，不入库）
+backend/.replay/

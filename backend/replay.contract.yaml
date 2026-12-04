@@ -1,0 +1,51 @@
+# frames 三层校验 · 行为契约
+#
+# 回答一个问题：改了 validate.py 的规则或 quality_gate.py 的阈值后，
+# 哪些字段变化意味着"历史产出的结论变了"，必须人工确认。
+#
+# 口径来源是旧实现 _verdict_shift 的两段 if-else，原样搬过来，
+# 没有新增判断——这一版的目标是等价迁移，不是改口径。
+#
+# 新增规则前先跑：`python3 scripts/replay_baseline.py contract-audit`
+
+version: 1
+
+defaults:
+  # 未命中任何规则的差异，保守判语义翻转。
+  level: semantic
+
+kinds:
+  # ---------------------------------------------------------------- 行级判定
+  row:
+    semantic:
+      # 状态翻转（active ↔ draft ↔ rejected）就是结论变了
+      - "status"
+      # 硬规则命中集合变化：多命中或少命中一条硬规则，结论可信度就不同了
+      - "hard[*]"
+    degree:
+      # 总分漂移但状态没翻，属于程度变化
+      - "quality_score"
+      # 软提示增减同样是程度问题
+      - "soft[*]"
+      - "corrected[*]"
+    ignore:
+      # 这两个是样本回显字段（标签、行类型），由输入决定，不参与判定
+      - "label"
+      - "row_type"
+
+  # ---------------------------------------------------------------- 整片闸门
+  # 注意：目前 gate 样本为 0 条（刻意不伪造，靠 pipeline 旁路自然积累）。
+  # 等积累到一定量后跑一次 contract-audit，按实际差异路径补齐规则。
+  gate:
+    semantic:
+      - "passed"
+      - "critical_failed[*]"
+    degree:
+      # 总分、各项打分、问题清单的变化，在结论未翻时都算程度
+      - "score"
+      - "checks[*]"
+      - "issues[*]"
+      - "fixes[*]"
+      # 阈值本身被调整是有意的改动，不是回归
+      - "thresholds"
+      - "pass_threshold"

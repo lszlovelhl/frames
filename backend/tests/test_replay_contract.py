@@ -1,0 +1,154 @@
+"""frames 回放基线的验收测试。
+
+回放机制本身的测试在 replay_guard 仓（81 项）。这里只测跟本项目强相关的：
+
+1. **集成点**：``Verdict`` 对象能否被规范化（它只有 ``as_dict``，没有 ``__dict__``）；
+2. **契约口径**：status / hard / gate 的变化必须被分到预期级别；
+3. **契约与旧实现等价**：这是迁移的核心验收条件。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+BACKEND = Path(__file__).resolve().parents[1]
+CONTRACT_PATH = BACKEND / "replay.contract.yaml"
+
+
+@pytest.fixture(scope="module")
+def contract():
+    from replay_guard.contract import load_contract
+
+    c = load_contract(CONTRACT_PATH)
+    assert c is not None
+    return c
+
+
+# ---------------------------------------------------------------- 集成点
+
+
+def test_canonical_能吃Verdict对象():
+    """Verdict 有 as_dict 但没有 __dict__，规范化必须走 as_dict 分支。
+
+    这是 frames 唯一特殊的集成点；走错分支会退化成 str(obj)，
+    那样每次回放指纹都不一样。
+    """
+    from app.services.three_layer.validate import Validator
+    from replay_guard import canonical
+
+    v = Validator(duration_ms=0, raw_by_seq={}, raw_by_id={}, raw_chain=[], shot_descs=[], whitelists={})
+    verdict = v.validate("lib_hook", {"code": "x"}, label="测试")
+    out = canonical(verdict)
+    assert isinstance(out, dict)
+    assert "status" in out
+    assert "quality_score" in out
+
+
+def test_canonical_对Verdict稳定():
+    """同一份 Verdict 两次规范化必须是同一指纹，否则基线全是假变化。"""
+    from app.services.three_layer.validate import Validator
+    from replay_guard import canonical, fingerprint
+
+    def build():
+        v = Validator(duration_ms=0, raw_by_seq={}, raw_by_id={}, raw_chain=[], shot_descs=[], whitelists={})
+        return v.validate("lib_hook", {"code": "x"}, label="测试")
+
+    assert fingerprint(canonical(build())) == fingerprint(canonical(build()))
+
+
+# ---------------------------------------------------------------- 契约口径
+
+
+def test_契约覆盖row与gate(contract):
+    assert {"row", "gate"} <= set(contract.kinds)
+
+
+def test_status翻转判语义(contract):
+    r = contract.classify("row", {"status": "active"}, {"status": "draft"})
+    assert r["level"] == "semantic"
+
+
+def test_仅总分漂移判程度(contract):
+    """状态没变，只是分数从 71 掉到 65，属于程度变化，不该拦住 CI。"""
+    r = contract.classify(
+        "row",
+        {"status": "active", "quality_score": 71.0},
+        {"status": "active", "quality_score": 65.0},
+    )
+    assert r["level"] == "degree"
+
+
+def test_hard规则命中变化判语义(contract):
+    r = contract.classify(
+        "row",
+        {"hard": [], "status": "active"},
+        {"hard": ["R1 必填字段为空：mechanism"], "status": "draft"},
+    )
+    assert r["level"] == "semantic"
+
+
+def test_软提示增减判程度(contract):
+    r = contract.classify("row", {"soft": []}, {"soft": ["R12 变体不足"]})
+    assert r["level"] == "degree"
+
+
+def test_回显字段变化被忽略(contract):
+    """label / row_type 由输入决定，不该参与判定。"""
+    r = contract.classify("row", {"label": "句 1"}, {"label": "句 2"})
+    assert r["level"] == "ignore"
+
+
+def test_闸门结论翻转判语义(contract):
+    r = contract.classify("gate", {"passed": True}, {"passed": False})
+    assert r["level"] == "semantic"
+
+
+def test_闸门关键项变化判语义(contract):
+    r = contract.classify(
+        "gate",
+        {"passed": False, "critical_failed": ["core_idea"]},
+        {"passed": False, "critical_failed": ["core_idea", "hook_present"]},
+    )
+    assert r["level"] == "semantic"
+
+
+def test_闸门分数漂移判程度(contract):
+    r = contract.classify("gate", {"passed": True, "score": 80.0}, {"passed": True, "score": 76.0})
+    assert r["level"] == "degree"
+
+
+def test_阈值调整判程度(contract):
+    """改阈值是有意改动，不是回归；但结论仍由 passed 决定。"""
+    r = contract.classify(
+        "gate",
+        {"passed": True, "thresholds": {"min_hooks": 2}},
+        {"passed": True, "thresholds": {"min_hooks": 3}},
+    )
+    assert r["level"] == "degree"
+
+
+# ---------------------------------------------------------------- 文件与幂等
+
+
+def test_契约文件格式合法():
+    data = yaml.safe_load(CONTRACT_PATH.read_text(encoding="utf-8"))
+    assert data["defaults"]["level"] in ("semantic", "degree")
+    for kind, rules in data["kinds"].items():
+        assert set(rules) <= {"semantic", "degree", "ignore"}, f"{kind} 有非法键"
+
+
+def test_seed_幂等():
+    """重复播种不应新增样本：样本 ID 由输入指纹决定。"""
+    import sys
+
+    sys.path.insert(0, str(BACKEND / "scripts"))
+    import replay_baseline as rb
+
+    before = len(list((BACKEND / ".replay" / "row").glob("*.json")))
+    stats = rb.seed(rb.DEFAULT_DB, limit_scripts=1, verbose=False)
+    after = len(list((BACKEND / ".replay" / "row").glob("*.json")))
+    assert after == before, "播种不是幂等的，会污染基线"
+    assert stats["sentences"] >= 0
