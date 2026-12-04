@@ -31,8 +31,14 @@ MIN_BUDGET_SEC = 25 * 60
 MAX_BUDGET_SEC = 120 * 60
 
 
-def budget_seconds(duration_ms: int | None) -> int:
-    """单条拆解任务的总预算（秒）。"""
+def budget_seconds(duration_ms: int | None, override: int | None = None) -> int:
+    """单条拆解任务的总预算（秒）。
+
+    ``override`` 给运维/验收留的临时口子（对应环境变量 ``FRAMES_JOB_BUDGET_SEC``）：
+    想在真实任务上验证看门狗，把预算调到 60 秒就能看到一次完整的超时收尾。
+    """
+    if override and override > 0:
+        return int(override)
     extra = max(0, int((duration_ms or 0) / 1000))
     return int(min(MAX_BUDGET_SEC, max(MIN_BUDGET_SEC, MIN_BUDGET_SEC + extra)))
 
@@ -47,6 +53,16 @@ def timeout_reason(stage: str | None, message: str | None, budget: int) -> str:
     return reason
 
 
+def job_key(job_id: Any) -> str:
+    """job id 统一成库里的存储形态（32 位十六进制，无横线）。
+
+    事故里踩过：Queue 里传的是带横线的 UUID，库里存的是去横线形态，
+    ``WHERE id=:i`` 直接 0 行命中，看门狗触发了但状态没改，任务照样卡死。
+    """
+    raw = str(job_id).strip()
+    return raw.replace("-", "").lower()
+
+
 async def mark_failed(engine: Any, job_id: Any, reason: str) -> int:
     """独立连接直接把 queued/running 的任务标 failed，返回影响行数。"""
     async with engine.connect() as conn:
@@ -57,7 +73,7 @@ async def mark_failed(engine: Any, job_id: Any, reason: str) -> int:
                 "updated_at=CURRENT_TIMESTAMP "
                 "WHERE id=:i AND status IN ('queued','running')"
             ),
-            {"r": reason[:1000], "i": str(job_id)},
+            {"r": reason[:1000], "i": job_key(job_id)},
         )
         await conn.commit()
         return int(result.rowcount or 0)

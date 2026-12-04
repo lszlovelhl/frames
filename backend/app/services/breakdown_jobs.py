@@ -11,6 +11,7 @@ process / batch_state），路由层无需感知承载表变化。
 """
 import asyncio
 import logging
+import os
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,6 +21,7 @@ from app import models as M
 from app.db import SessionLocal, engine
 from app.media.resilience import classify_exception, reason_code
 from app.services import billing
+from app.services.job_watchdog import job_key
 from app.services.job_watchdog import mark_failed as mark_failed_direct
 from app.services.job_watchdog import run_guarded
 from app.services.media_prep import ensure_media, subtitle_for_breakdown
@@ -232,7 +234,7 @@ async def _worker(idx: int) -> None:
             ok, _ = await run_guarded(
                 lambda: process(job_id),
                 budget=budget,
-                on_timeout=lambda: mark_failed_direct(engine, job_id, why),
+                on_timeout=lambda: _fail_on_timeout(job_id, budget),
             )
             if not ok:
                 logger.error("job=%s 判超时（%ss）：%s", job_id, budget, why)
@@ -243,6 +245,30 @@ async def _worker(idx: int) -> None:
         finally:
             _pending.discard(job_id)
             q.task_done()
+
+
+async def _fail_on_timeout(job_id: str, budget: int) -> None:
+    """超时收尾：先重读一次当前 stage/message 再落 failed，reason 才对得上卡点。
+
+    不能直接用排队时读到的预算原因——排队时 stage 还是 queued，
+    写进 failed_reason 会变成「卡在 queued」，看不出真实卡点。
+    """
+    from app.services.job_watchdog import timeout_reason
+
+    stage = message = None
+    try:
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    text("SELECT stage, message FROM breakdown_jobs WHERE id=:i"),
+                    {"i": job_key(job_id)},
+                )
+            ).first()
+        if row is not None:
+            stage, message = row[0], row[1]
+    except Exception:  # noqa: BLE001 读不到就按无阶段写，状态必须落库
+        logger.warning("超时收尾读取进度失败：job=%s", job_id, exc_info=True)
+    await mark_failed_direct(engine, job_id, timeout_reason(stage, message, budget))
 
 
 async def _budget_of(job_id: str) -> tuple[int, str]:
@@ -257,14 +283,18 @@ async def _budget_of(job_id: str) -> tuple[int, str]:
                         "SELECT j.stage, j.message, v.duration_ms FROM breakdown_jobs j "
                         "LEFT JOIN videos v ON v.id = j.video_id WHERE j.id = :i"
                     ),
-                    {"i": str(job_id)},
+                    {"i": job_key(job_id)},
                 )
             ).first()
     except Exception:  # noqa: BLE001 读不到就用保底预算，不能让任务因为查时长失败而不跑
         logger.warning("读取任务时长失败，使用保底预算：job=%s", job_id, exc_info=True)
         row = None
     duration = int(row[2] or 0) if row else 0
-    budget = budget_seconds(duration)
+    try:
+        override = int(os.getenv("FRAMES_JOB_BUDGET_SEC", "0") or 0)
+    except ValueError:
+        override = 0
+    budget = budget_seconds(duration, override=override)
     reason = timeout_reason(row[0] if row else None, row[1] if row else None, budget)
     return budget, reason
 

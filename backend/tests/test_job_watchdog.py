@@ -65,3 +65,10 @@ def test_run_guarded_flags_hang_and_calls_on_timeout():
 
 async def _never() -> None:
     return None
+
+
+def test_job_key_normalises_uuid_shape():
+    from app.services.job_watchdog import job_key
+
+    assert job_key("267cc5bd-8425-4b9b-9154-cb145aabd3dc") == "267cc5bd84254b9b9154cb145aabd3dc"
+    assert job_key("267CC5BD84254B9B9154CB145AABD3DC") == "267cc5bd84254b9b9154cb145aabd3dc"
