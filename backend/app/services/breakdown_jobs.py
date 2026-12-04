@@ -237,7 +237,7 @@ async def _worker(idx: int) -> None:
                 on_timeout=lambda: _fail_on_timeout(job_id, budget),
             )
             if not ok:
-                logger.error("job=%s 判超时（%ss）：%s", job_id, budget, why)
+                logger.error("job=%s 判超时（预算 %ss），已按实际卡点落 failed", job_id, budget)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 单条失败不影响队列
@@ -268,7 +268,9 @@ async def _fail_on_timeout(job_id: str, budget: int) -> None:
             stage, message = row[0], row[1]
     except Exception:  # noqa: BLE001 读不到就按无阶段写，状态必须落库
         logger.warning("超时收尾读取进度失败：job=%s", job_id, exc_info=True)
-    await mark_failed_direct(engine, job_id, timeout_reason(stage, message, budget))
+    reason = timeout_reason(stage, message, budget)
+    logger.error("job=%s 超时收尾：%s", job_id, reason)
+    await mark_failed_direct(engine, job_id, reason)
 
 
 async def _budget_of(job_id: str) -> tuple[int, str]:
