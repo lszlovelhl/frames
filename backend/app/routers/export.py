@@ -420,6 +420,10 @@ def _render_md(d: dict[str, Any], script_id: str) -> str:
     if s.get("core_idea"):
         lines.append(_cut(str(s["core_idea"]), 140) or str(s["core_idea"]).strip())
         lines.append("")
+        _review_raw = str(s.get("self_review") or "")
+        if '"flagged"' in _review_raw or '"fail"' in _review_raw:
+            lines.append("> 这段摘要是模型归纳，机器自检已从中标出型号/归因风险，引用前先看文末「机器自检」。")
+            lines.append("")
     curve = d.get("curve") or {}
     rhythm: list[str] = []
     _dur_s = (v.get("duration_ms") or s.get("duration_ms") or 0) / 1000
@@ -591,9 +595,30 @@ def _render_md(d: dict[str, Any], script_id: str) -> str:
         lines.append("")
 
     if s.get("self_review"):
-        lines.append("## 工具自评原文")
+        lines.append("## 机器自检（流程内自检，不是外部评审）")
         lines.append("")
-        lines.append(str(s["self_review"]).strip())
+        raw = str(s["self_review"]).strip()
+        parsed: dict[str, Any] | None = None
+        try:
+            obj = json.loads(raw) if raw.startswith("{") else None
+            parsed = obj if isinstance(obj, dict) else None
+        except (ValueError, TypeError):
+            parsed = None
+        if parsed:
+            verdict = str(parsed.get("verdict") or "").strip()
+            issues = [str(x).strip() for x in (parsed.get("issues") or []) if str(x).strip()]
+            flag = str(parsed.get("flag") or "").strip()
+            if verdict:
+                lines.append(f"- 自检结论：{_cut(verdict, 90)}")
+            for item in issues[:3]:
+                lines.append(f"- 自检问题：{_cut(item, 90)}")
+            if flag in ("flagged", "fail", "bad") and s.get("quality_score") is not None:
+                lines.append(
+                    f"- 注意：流程内打分 {s['quality_score']} 与上面的自检结论不一致，"
+                    "说明该分数不可信，只当流水线状态看；"
+                )
+        else:
+            lines.append(_cut(raw, 200) or raw)
         lines.append("")
 
     lines.append("> 缺失项按「未采集」留空，不做估算。逐句表是唯一一手数据，其余段落都是对它的归纳。")
