@@ -210,6 +210,142 @@ def _looks_broken(quote: str | None) -> bool:
     return weird / len(q) > 0.15
 
 
+
+_CTA_WORDS = ("评论区", "关注", "点赞", "一键三连", "下期", "购买", "链接", "下单", "转发", "收藏")
+
+
+def _stage_type(
+    members: list[dict[str, Any]],
+    *,
+    is_first: bool = False,
+    global_turn_ratio: float = 0.0,
+    global_avg_intensity: float = 0.0,
+) -> str:
+    """阶段级类型判定：阶段有二三十句，按比例判比在碎段上判靠谱。
+
+    阈值走「相对全片」而不是写死常数：转折密度要显著高于全片平均才算转折，
+    否则一部片子里转折句本来就多时，每个阶段都会被标成转折。
+    """
+    sents = [
+        m for m in members
+        if (m.get("quote") or "").strip() and not _looks_broken(m.get("quote"))
+    ]
+    if len(sents) < 3:
+        # 句数太少时，强度/比例都不可信，不硬判类型。
+        return "铺垫"
+    n = len(sents)
+    if is_first and any(m.get("is_hook") for m in sents):
+        return "钩子"
+    cta = sum(
+        1 for m in sents if any(w in str(m.get("quote")) for w in _CTA_WORDS)
+    )
+    if cta / n >= 0.3:
+        return "CTA"
+    turn_ratio = sum(1 for m in sents if m.get("is_turn")) / n
+    if turn_ratio >= max(0.2, global_turn_ratio * 1.6):
+        return "转折"
+    vals = [
+        float(m["emotion_intensity"])
+        for m in sents
+        if m.get("emotion_intensity") not in (None, "")
+    ]
+    if vals:
+        avg = sum(vals) / len(vals)
+        if avg >= max(6.0, global_avg_intensity * 1.15):
+            return "高潮"
+    plain = sum(1 for m in sents if str(m.get("sentence_function") or "") == "铺垫")
+    if plain / n >= 0.5:
+        return "铺垫"
+    return "干货"
+
+
+def _group_stages(
+    segments: list[dict[str, Any]],
+    sentences: list[dict[str, Any]],
+    target: int = 7,
+) -> list[dict[str, Any]]:
+    """把库里的细段聚合成 5~8 个叙事阶段。
+
+    库里段落是按口播停顿切的，细的时候能到 39 段，直接铺成表没人读。
+    这里只做展示层聚合，不改数据：按长停顿或句数配额切组，每组给一个阶段类型。
+    """
+    if not segments:
+        return []
+    total = len(sentences) or len(segments)
+    quota = max(3, round(total / max(target, 1)))
+    # 全片基准：类型判定用相对阈值，避免一部片子里转折句多时人人都是转折。
+    _valid = [x for x in sentences if not _looks_broken(x.get("quote"))]
+    g_turn = (
+        sum(1 for x in _valid if x.get("is_turn")) / len(_valid) if _valid else 0.0
+    )
+    _ints = [
+        float(x["emotion_intensity"])
+        for x in _valid
+        if x.get("emotion_intensity") not in (None, "")
+    ]
+    g_int = sum(_ints) / len(_ints) if _ints else 0.0
+
+    groups: list[dict[str, Any]] = []
+    cur: dict[str, Any] = {
+        "seg_types": [],
+        "start_ms": segments[0].get("start_ms"),
+        "end_ms": segments[0].get("end_ms"),
+        "sentences": [],
+    }
+    prev_end: int | None = None
+
+    def _flush() -> None:
+        nonlocal cur
+        if not cur["seg_types"]:
+            return
+        dominant = _stage_type(
+            cur["sentences"],
+            is_first=not groups,
+            global_turn_ratio=g_turn,
+            global_avg_intensity=g_int,
+        )
+        quote = ""
+        for sent in cur["sentences"]:
+            if not _looks_broken(sent.get("quote")):
+                quote = _cut(sent.get("quote"), 24)
+                break
+        groups.append(
+            {
+                "type": dominant,
+                "start_ms": cur["start_ms"],
+                "end_ms": cur["end_ms"],
+                "quote": quote or "（本段无可用口播）",
+                "count": len(cur["sentences"]),
+            }
+        )
+        cur = {"seg_types": [], "start_ms": None, "end_ms": None, "sentences": []}
+
+    for seg in segments:
+        start = seg.get("start_ms")
+        end = seg.get("end_ms")
+        members = [
+            x for x in sentences
+            if start is not None
+            and (x.get("start_ms") or 0) >= start
+            and (end is None or (x.get("start_ms") or 0) < end)
+        ]
+        gap = None
+        if prev_end is not None and start is not None:
+            gap = start - prev_end
+        if cur["seg_types"] and (
+            len(cur["sentences"]) >= quota or (gap is not None and gap > 8000)
+        ):
+            _flush()
+        if not cur["seg_types"]:
+            cur["start_ms"] = start
+        cur["seg_types"].append(str(seg.get("seg_type") or "").strip())
+        cur["end_ms"] = end if end is not None else cur["end_ms"]
+        cur["sentences"].extend(members)
+        prev_end = end if end is not None else prev_end
+    _flush()
+    return groups
+
+
 def _render_md(d: dict[str, Any], script_id: str) -> str:
     s = d["script"]
     v = d.get("video") or {}
@@ -280,40 +416,24 @@ def _render_md(d: dict[str, Any], script_id: str) -> str:
             lines.append(f"| {_mmss(row.get('start_ms'))} | 「{q_cut}」 | {w_cut or '-'} |")
         lines.append("")
 
-    # ── 第三层：时间线。段落标题在库里常年为空、类型统一，只能按时间与首句交代。
+    # ── 第三层：结构。库里段落可能细到几十段，先聚合成阶段再摆出来。
     if segments:
-        lines.append("## 时间线")
-        lines.append("")
-        lines.append("| 时间 | 这段第一句 | 句数 |")
-        lines.append("|---|---|---|")
-        assigned: list[int] = []
-        for seg in segments:
-            start = seg.get("start_ms")
-            members = [
-                x for x in sentences
-                if start is not None
-                and (x.get("start_ms") or 0) >= start
-                and (seg.get("end_ms") is None or (x.get("start_ms") or 0) < seg["end_ms"])
-            ]
-            assigned.extend(m["seq"] for m in members)
-            clean = [m for m in members if not _looks_broken(m.get("quote"))]
-            first = clean[0] if clean else None
-            quote = _cut(first.get("quote"), 30) if first else "（转写残缺，不可引用）"
-            lines.append(
-                f"| {_mmss(seg.get('start_ms'))}–{_mmss(seg.get('end_ms'))} "
-                f"| 「{quote}」 | {len(members)} |"
-            )
-        lines.append("")
-        gaps = []
-        for a, b in zip(segments, segments[1:]):
-            if a.get("end_ms") is not None and b.get("start_ms") is not None:
-                gap = b["start_ms"] - a["end_ms"]
-                if gap > 10000:
-                    gaps.append((a["end_ms"], gap))
-        if gaps:
-            gaps.sort(key=lambda g: -g[1])
-            head = "；".join(f"{_mmss(t)} 后 {round(g / 1000)} 秒无归属段" for t, g in gaps[:3])
-            lines.append(f"分段之间有 {len(gaps)} 处超过 10 秒的空隙（{head}），这些区间的句子落在段外。")
+        stages = _group_stages(segments, sentences)
+        if stages:
+            lines.append("## 结构")
+            lines.append("")
+            if len(stages) < len(segments):
+                lines.append(
+                    f"库里切了 {len(segments)} 段，按长停顿与句数配额合并为 {len(stages)} 个阶段。"
+                )
+                lines.append("")
+            lines.append("| 时间 | 阶段 | 这段在讲什么 | 句数 |")
+            lines.append("|---|---|---|---|")
+            for g in stages:
+                lines.append(
+                    f"| {_mmss(g['start_ms'])}–{_mmss(g['end_ms'])} | {g['type']} "
+                    f"| 「{g['quote']}」 | {g['count']} |"
+                )
             lines.append("")
 
     if turns:
