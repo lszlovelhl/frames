@@ -142,6 +142,34 @@ cd backend
 - 样本落在 `backend/.replay/`，已忽略，不入库。**换机器后要先 `seed` 再 `check`**，
   否则 0 条样本会误报"全绿"。
 
+### 两个已踩过的坑（不要重犯）
+
+**一、回放期间必须关闭录制。**
+
+`check` / `freeze` 会重跑业务函数，而业务函数上挂着 `@replayable`，
+于是每跑一次回放就往样本目录**再录一条**。实测 `freeze` 一次，validate 样本
+9 条涨到 18 条。
+
+真正危险的不是文件变多——新录的样本由**当前代码自己产出**，冻结之后就成了
+「代码自己证明自己对」。基线随每次重放持续扩张，最终永远全绿，护栏彻底失效。
+
+现由 `replay_guard.no_capture()` 强制关闭（`replay_sample` 与 `refine` 都已包住；
+`refine` 原先直接调分发函数，绕过了守卫）。**验收标准：`freeze` 必须幂等**——
+连续跑两次，样本数不变。
+
+**二、阈值只能有一处定义。**
+
+曾经 `validate.py` 判 draft 用 `60`、`quality_feedback.py` 又写一份 `60`，
+中间靠一行注释「与 validate.py 一致」维系。两个模块零 import，改一处就会出现
+`status` 与 draft 统计互相矛盾，**而且不报错**；回放也查不出来——基线只比对输出，
+不比对两个模块的口径是否自洽。
+
+现统一到 `app/services/three_layer/thresholds.py`（`QUOTE_MIN_CHARS` /
+`DRAFT_THRESHOLD` / `DOWNGRADE_PENALTY`），`tests/test_thresholds.py` 用 `is`
+锁住「同一对象」而非「相等的字面量」，并锁边界行为一致。
+
+一句话：**注释是承诺，不是机制。** 想让它不再出错，得让它在结构上不可能发生。
+
 ## 5. 什么时候必须停下来问人
 
 - 要改提示词模板的结构或变量位
