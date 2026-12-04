@@ -309,12 +309,16 @@ def _group_stages(
             if not _looks_broken(sent.get("quote")):
                 quote = _cut(sent.get("quote"), 24)
                 break
+        if not cur["sentences"]:
+            quote = "（画面段，无口播）"
+        elif not quote:
+            quote = "（转写残缺，不可引用）"
         groups.append(
             {
                 "type": dominant,
                 "start_ms": cur["start_ms"],
                 "end_ms": cur["end_ms"],
-                "quote": quote or "（本段无可用口播）",
+                "quote": quote,
                 "count": len(cur["sentences"]),
             }
         )
