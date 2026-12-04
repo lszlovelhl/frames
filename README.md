@@ -129,6 +129,9 @@ curl http://127.0.0.1:8000/api/health/db      # 期望 {"database":"ok"}
 
 # 界面是否可访问（浏览器打开）
 # http://127.0.0.1:8000/
+
+# 提示词漂移检查（只读，不写库；0=一致 1=漂移 2=异常）
+PYTHONPATH=backend python backend/scripts/check_prompt_drift.py backend/data/frames.db
 ```
 
 实测（2026-11-06）：`run/start` 约 3.3 秒就绪，`/api/health/db` 返回 ok，OpenAPI 暴露 75 条路由，前端 `dist` 齐全，单端口可直接演示。
