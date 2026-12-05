@@ -24,6 +24,7 @@ from app.services import billing
 from app.services.job_watchdog import job_key
 from app.services.job_watchdog import mark_failed as mark_failed_direct
 from app.services.job_watchdog import run_guarded
+from app.services.job_watchdog import stall_reason, stall_seconds
 from app.services.media_prep import ensure_media, subtitle_for_breakdown
 from app.services.analysis import (
     build_media_brief,
@@ -231,10 +232,13 @@ async def _worker(idx: int) -> None:
         job_id = await q.get()
         try:
             budget, why = await _budget_of(job_id)
+            # 心跳先不接：breakdown_jobs.updated_at 只在阶段切换时写一次，三层跑十几分钟
+            # 是正常现象，拿它当心跳会误杀正常任务。要接心跳得先让三层链路自己吐进度。
+            stall = stall_seconds(budget)
             ok, _ = await run_guarded(
                 lambda: process(job_id),
                 budget=budget,
-                on_timeout=lambda: _fail_on_timeout(job_id, budget),
+                on_timeout=lambda: _fail_on_timeout(job_id, budget, stall_after=stall),
             )
             if not ok:
                 logger.error("job=%s 判超时（预算 %ss），已按实际卡点落 failed", job_id, budget)
@@ -247,7 +251,29 @@ async def _worker(idx: int) -> None:
             q.task_done()
 
 
-async def _fail_on_timeout(job_id: str, budget: int) -> None:
+async def _progress_age(job_id: str) -> float | None:
+    """离上一次进度变化过了多少秒（读失败返回 None，交给总预算兜底）。"""
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text("SELECT updated_at FROM breakdown_jobs WHERE id=:i"),
+                {"i": job_key(job_id)},
+            )
+        ).first()
+    if row is None or row[0] is None:
+        return None
+    ts = row[0]
+    if isinstance(ts, str):
+        try:
+            ts = datetime.strptime(ts[:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None
+    if getattr(ts, "tzinfo", None) is not None:
+        ts = ts.astimezone(UTC).replace(tzinfo=None)
+    return max(0.0, (datetime.utcnow() - ts).total_seconds())
+
+
+async def _fail_on_timeout(job_id: str, budget: int, stall_after: int | None = None) -> None:
     """超时收尾：先重读一次当前 stage/message 再落 failed，reason 才对得上卡点。
 
     不能直接用排队时读到的预算原因——排队时 stage 还是 queued，
@@ -256,11 +282,14 @@ async def _fail_on_timeout(job_id: str, budget: int) -> None:
     from app.services.job_watchdog import timeout_reason
 
     stage = message = None
+    age: float | None = None
     try:
         async with engine.connect() as conn:
             row = (
                 await conn.execute(
-                    text("SELECT stage, message FROM breakdown_jobs WHERE id=:i"),
+                    text(
+                        "SELECT stage, message, updated_at FROM breakdown_jobs WHERE id=:i"
+                    ),
                     {"i": job_key(job_id)},
                 )
             ).first()
@@ -268,7 +297,15 @@ async def _fail_on_timeout(job_id: str, budget: int) -> None:
             stage, message = row[0], row[1]
     except Exception:  # noqa: BLE001 读不到就按无阶段写，状态必须落库
         logger.warning("超时收尾读取进度失败：job=%s", job_id, exc_info=True)
-    reason = timeout_reason(stage, message, budget)
+    try:
+        age = await _progress_age(job_id)
+    except Exception:  # noqa: BLE001
+        age = None
+    # 心跳超时和总预算超时要分开写：一个是「不吭声」，一个是「跑太久」
+    if stall_after is not None and age is not None and age > stall_after:
+        reason = stall_reason(stage, message, age)
+    else:
+        reason = timeout_reason(stage, message, budget)
     logger.error("job=%s 超时收尾：%s", job_id, reason)
     await mark_failed_direct(engine, job_id, reason)
 
