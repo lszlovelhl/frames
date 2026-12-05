@@ -247,8 +247,41 @@ async def _worker(idx: int) -> None:
         except Exception:  # noqa: BLE001 单条失败不影响队列
             logger.exception("后台拆解任务异常：job=%s", job_id)
         finally:
+            # 收尾兜底：不管 process 是正常返回、异常返回还是被静默丢弃，
+            # 只要任务还挂在 queued/running，就必须落 failed —— 否则前端永远转圈。
+            # 真机事故（2026-12-05）：协程消失、worker 回到 q.get()，任务停在 running/50%，
+            # 没有任何异常日志，用户侧表现为「卡死」。
+            try:
+                await _finalize_if_pending(job_id)
+            except Exception:  # noqa: BLE001
+                logger.warning("任务收尾兜底失败：job=%s", job_id, exc_info=True)
             _pending.discard(job_id)
             q.task_done()
+
+
+async def _finalize_if_pending(job_id: str) -> None:
+    """worker 收尾兜底：任务若仍停在 queued/running，按失败收尾。"""
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT status, stage, message FROM breakdown_jobs WHERE id=:i"
+                ),
+                {"i": job_key(job_id)},
+            )
+        ).first()
+    if row is None:
+        return
+    status, stage, message = row[0], row[1], row[2]
+    if status not in ("queued", "running"):
+        return
+    where = (stage or "").strip() or "unknown"
+    tail = (message or "").strip()
+    reason = f"拆解流程已结束但任务未收尾（停在 {where}）"
+    if tail:
+        reason += f"：{tail[:60]}"
+    logger.error("job=%s %s，已兜底标 failed", job_id, reason)
+    await mark_failed_direct(engine, job_id, reason)
 
 
 async def _progress_age(job_id: str) -> float | None:

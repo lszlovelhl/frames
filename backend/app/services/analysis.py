@@ -217,6 +217,15 @@ async def run_three_layer_breakdown(
         except Exception:  # noqa: BLE001
             pass
         result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    except BaseException as exc:  # noqa: BLE001
+        # CancelledError / KeyboardInterrupt 走不到上面的 except Exception，
+        # 会把「协程被半路取消」变成一声不响的消失（真机事故：job 永久 running、零日志）。
+        # 这里先留痕再抛，交给 worker 的收尾兜底把任务标 failed。
+        logger.error(
+            "三层拆解被中断（%s）：video=%s job=%s", type(exc).__name__, _vid,
+            str(_job_id)[:8], exc_info=True,
+        )
+        raise
 
     evidence = {k: result[k] for k in THREE_LAYER_EVIDENCE_KEYS if k in result}
     validation = result.get("validation") or {}
