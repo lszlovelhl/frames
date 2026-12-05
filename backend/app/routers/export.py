@@ -198,6 +198,58 @@ def _cut(text: str | None, n: int = 40) -> str:
     return head + "…"
 
 
+_UNITS = (
+    "尼特", "nit", "Hz", "hz", "赫兹", "毫秒", "ms", "英寸", "寸", "万", "亿",
+    "%", "％", "dB", "分贝", "倍", "档", "台", "款", "元", "克", "毫米", "mm",
+)
+
+
+def _review_flag(raw: Any) -> str:
+    """取机器自检的 flag（flagged / pass …）。解析不了就当空，不阻塞导出。"""
+    text = str(raw or "").strip()
+    if not text.startswith("{"):
+        return ""
+    try:
+        obj = json.loads(text)
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(obj, dict):
+        return ""
+    return str(obj.get("flag") or "").strip().lower()
+
+
+def _verifiable_points(
+    sentences: list[dict[str, Any]], *, limit: int = 5
+) -> list[dict[str, Any]]:
+    """挑「能对视频逐句核对」的口播原句：带具体数值 + 单位，且原句没坏。
+
+    摘要不可信时用它顶上。不生成任何新描述，只搬运原话和时间码——
+    这是报告里唯一能反查的一手数据。
+    """
+    cands: list[tuple[int, dict[str, Any]]] = []
+    for row in sentences:
+        quote = str(row.get("quote") or "").strip()
+        if not quote or _looks_broken(quote):
+            continue
+        hits = sum(1 for u in _UNITS if u in quote)
+        if not hits or not any(ch.isdigit() for ch in quote):
+            continue
+        cands.append((hits, row))
+    if not cands:
+        return []
+    cands.sort(key=lambda x: x[1].get("start_ms") or 0)
+    total = len(cands)
+    buckets = min(limit, total)
+    picks: list[dict[str, Any]] = []
+    for i in range(buckets):
+        lo = int(i * total / buckets)
+        hi = max(lo + 1, int((i + 1) * total / buckets))
+        window = cands[lo:hi]
+        best = max(window, key=lambda x: (x[0], -len(str(x[1].get("quote") or ""))))
+        picks.append(best[1])
+    return picks
+
+
 def _looks_broken(quote: str | None) -> bool:
     """转写乱码/残缺检测：混入替换符或大量非中日韩字符就判为不可引用。"""
     q = (quote or "").strip()
@@ -417,13 +469,25 @@ def _render_md(d: dict[str, Any], script_id: str) -> str:
     # ── 第一层：三十秒看完。只放读者真正要的两件事：这片子干了什么、节奏长什么样。
     lines.append("## 三十秒看完")
     lines.append("")
-    if s.get("core_idea"):
+    _flag = _review_flag(s.get("self_review"))
+    if _flag in ("flagged", "fail", "failed", "bad") and sentences:
+        # 摘要是模型归纳，自检 flagged 时它本身不可信（实测出现过编造型号与联合研发归因）。
+        # 这种情况下宁可不给摘要，只给能从视频里直接核对的口播原句。
+        points = _verifiable_points(sentences, limit=5)
+        lines.append("**这次没给摘要。** 机器自检把本篇标为 flagged（见文末），摘要里的型号与归因"
+                     "有编造风险，不作为可信内容输出。")
+        lines.append("")
+        if points:
+            lines.append(f"下面只列片中口播能逐句对视频核对的原句（全片 {len(sentences)} 句里挑 {len(points)} 条带具体数值的）：")
+            lines.append("")
+            for row in points:
+                lines.append(
+                    f"- {_mmss(row.get('start_ms'))}　「{_cut(str(row.get('quote') or ''), 40).rstrip('。；')}」"
+                )
+            lines.append("")
+    elif s.get("core_idea"):
         lines.append(_cut(str(s["core_idea"]), 140) or str(s["core_idea"]).strip())
         lines.append("")
-        _review_raw = str(s.get("self_review") or "")
-        if '"flagged"' in _review_raw or '"fail"' in _review_raw:
-            lines.append("> 这段摘要是模型归纳，机器自检已从中标出型号/归因风险，引用前先看文末「机器自检」。")
-            lines.append("")
     curve = d.get("curve") or {}
     rhythm: list[str] = []
     _dur_s = (v.get("duration_ms") or s.get("duration_ms") or 0) / 1000

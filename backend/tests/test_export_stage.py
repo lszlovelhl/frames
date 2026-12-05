@@ -71,3 +71,66 @@ def test_group_stage_falls_back_to_quote_without_title():
     stages = _group_stages(segments, sentences)
     assert stages[0]["title"] == ""
     assert stages[0]["quote"].startswith("库里没有标题")
+
+
+# ---------------------------------------------------------------- 摘要降级（自检 flagged）
+
+
+def _sentence(start, quote, **kw):
+    row = {"start_ms": start, "quote": quote, "emotion_intensity": 5.0}
+    row.update(kw)
+    return row
+
+
+def test_review_flag_reads_flagged():
+    from app.routers.export import _review_flag
+
+    assert _review_flag('{"flag": "flagged", "issues": []}') == "flagged"
+    assert _review_flag('{"flag": "pass"}') == "pass"
+    assert _review_flag("不是 JSON") == ""
+    assert _review_flag(None) == ""
+
+
+def test_verifiable_points_only_keeps_quotes_with_numbers():
+    from app.routers.export import _verifiable_points
+
+    sents = [
+        _sentence(0, "虽说今年机圈大涨价"),
+        _sentence(5000, "iQOO 16 全屏激发最高 2700 尼特"),
+        _sentence(9000, "这个问题的答案也在路上了"),
+        _sentence(12000, "PWM 调光频率到了 2160Hz"),
+    ]
+    picks = _verifiable_points(sents, limit=5)
+    quotes = [p["quote"] for p in picks]
+    assert "iQOO 16 全屏激发最高 2700 尼特" in quotes
+    assert "PWM 调光频率到了 2160Hz" in quotes
+    # 没有数值的口播不进清单（只能对视频核对带数字的原句）
+    assert all(any(ch.isdigit() for ch in q) for q in quotes)
+
+
+def test_verifiable_points_skips_broken_quote():
+    from app.routers.export import _verifiable_points
+
+    sents = [
+        _sentence(0, "亮度 2700 尼特 \ufffd\ufffd 三两好"),
+        _sentence(5000, "亮度 2000 尼特上下"),
+    ]
+    picks = _verifiable_points(sents, limit=5)
+    assert [p["quote"] for p in picks] == ["亮度 2000 尼特上下"]
+
+
+def test_verifiable_points_spreads_over_whole_video():
+    from app.routers.export import _verifiable_points
+
+    sents = [_sentence(i * 10000, f"第 {i} 台机器亮度 {2000 + i} 尼特") for i in range(20)]
+    picks = _verifiable_points(sents, limit=5)
+    assert len(picks) == 5
+    starts = [p["start_ms"] for p in picks]
+    # 不能全挤在开头：最后一条要落在后 40% 的时间段
+    assert starts[-1] >= sents[-4]["start_ms"]
+
+
+def test_verifiable_points_empty_when_no_numbers():
+    from app.routers.export import _verifiable_points
+
+    assert _verifiable_points([_sentence(0, "我们来看一看这个屏幕")], limit=5) == []
