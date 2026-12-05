@@ -50,6 +50,15 @@ cd frontend && npm run build             # 前端必须能构建通过
    要清 identity map 就**按模型白名单摘**（见 `_expunge_script_layer`），
    终态写入前再用 `breakdown_jobs._reload_job` 兜一层。
    回归测试见 `tests/test_job_attach.py`，含结构断言禁 `purge_three_layer` 出现该写法。
+8. **侧车写库一律另开会话，不许在调用方会话上 `commit()`。**
+   典型是余额刷新：`_resolve_target` 原来在解析用的会话上 `commit()` 写
+   `ai_providers`，而三层管线正持写事务 → `database is locked` → SQLAlchemy
+   自动 rollback 并把该会话的 ORM 对象**全部 expire** → 回到调用方读 `p.key`
+   抛 `PendingRollbackError`。表相是「L5 R15 定点深度化调用失败」，跟余额毫无
+   表面关系，且 `except: pass` 挡不住（异常发生在 try 之后）。
+   正确姿势见 `ai_provider.refresh_balance_quietly`：自带会话 + 30 分钟节流 +
+   `busy_timeout=200ms` 快速放弃 + 异常全吞；调用方先取标量再触发刷新。
+   回归测试见 `tests/test_balance_refresh.py`，含写锁占用场景与结构断言。
 
 ## 3. 双模型编排协议（DeepSeek × Qwen）
 

@@ -116,6 +116,33 @@ def _json_field(value):
         return value
 
 
+def _seeded_keys(store: Path) -> set[tuple[str, str]]:
+    """已播种过的 ``(表, 行 id)`` 集合。
+
+    为什么不能只靠 ``record()`` 的 input 指纹做幂等：样本 input 整行进库，
+    里面带着 ``created_at`` / ``updated_at`` 这两个账本列；应用每跑一次就会把
+    ``updated_at`` 刷成当前时间，同一行算出来的 sid 立刻变了——播种于是**不幂等**，
+    每跑一次测试就往基线里塞 6 条同一行的副本（真实踩过：1340 → 1346 → 1352）。
+    表 + 行 id 才是这条样本的真实身份，用它去重。
+    """
+    keys: set[tuple[str, str]] = set()
+    row_dir = store / "row"
+    if not row_dir.is_dir():
+        return keys
+    for p in row_dir.glob("*.json"):
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 坏样本交给 check 去报，这里只管去重
+            continue
+        meta = d.get("meta") or {}
+        row = (d.get("input") or {}).get("row") or {}
+        rid = row.get("id") or row.get("code")
+        table = meta.get("table")
+        if table and rid:
+            keys.add((str(table), str(rid)))
+    return keys
+
+
 def seed(db_path: Path, limit_scripts: int | None = None, verbose: bool = True) -> dict:
     """把真实库里的行 + 真实原料链喂给 Validator，逐条录成样本。
 
@@ -128,7 +155,12 @@ def seed(db_path: Path, limit_scripts: int | None = None, verbose: bool = True) 
 
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
-    stats = {"sentences": 0, "segments": 0, "scripts": 0, "lib": 0, "skipped": 0}
+    stats = {"sentences": 0, "segments": 0, "scripts": 0, "lib": 0, "skipped": 0, "dedup": 0}
+    seeded = _seeded_keys(STORE)
+
+    def _already(table: str, row: dict) -> bool:
+        rid = row.get("id") or row.get("code")
+        return bool(rid) and (table, str(rid)) in seeded
 
     # 全库白名单（与 pipeline 的 validate.load_whitelists 同源）
     tags = [(r["code"], r["dimension"]) for r in _rows(conn, "lib_tag")]
@@ -174,6 +206,9 @@ def seed(db_path: Path, limit_scripts: int | None = None, verbose: bool = True) 
 
         # ---- 句级：script_sentence ----
         for row in _rows(conn, "script_sentence", f"script_id = '{sc['id']}'"):
+            if _already("script_sentence", row):
+                stats["dedup"] += 1
+                continue
             raw_id = str(row.get("raw_sentence_id") or "")
             raw_text = raw_text_by_id.get(raw_id)
             label = f"句 {seq_by_id.get(raw_id, row.get('seq'))}"
@@ -207,6 +242,9 @@ def seed(db_path: Path, limit_scripts: int | None = None, verbose: bool = True) 
 
         # ---- 段级：script_segment ----
         for row in _rows(conn, "script_segment", f"script_id = '{sc['id']}'"):
+            if _already("script_segment", row):
+                stats["dedup"] += 1
+                continue
             label = f"段 {row.get('seq')}"
             payload = {
                 "row_type": "script_segment",
@@ -235,6 +273,9 @@ def seed(db_path: Path, limit_scripts: int | None = None, verbose: bool = True) 
     # ---- 元素库：lib_hook / lib_method（全库，与具体视频无关）----
     for table in ("lib_hook", "lib_method"):
         for row in _rows(conn, table):
+            if _already(table, row):
+                stats["dedup"] += 1
+                continue
             payload = {
                 "row_type": table,
                 "row": {**row, "variants": _json_field(row.get("variants")),
