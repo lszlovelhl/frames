@@ -13,6 +13,7 @@ from app import models as M
 from app.services.llm_json import complete_json
 from app.services.three_layer import validate
 from app.services.three_layer.prompts import LAYER_ARRAY_KEYS
+from app.services.three_layer.seg_meta import derive_seg_meta, patch_missing_segments
 from app.services.three_layer.stages.common import (
     L3_SEGMENT_MAX,
     L3_SEGMENT_MIN,
@@ -261,11 +262,29 @@ async def run_stage3_structure(
             _pause_inside = True
             break
 
-    if (
-        (len(_ordered) >= 3 and _valid < 2)
-        or (len(_uncovered) >= 1 and len(sentences) >= 3)
-        or _pause_inside
-    ):
+    # 模型段「完全不可用」才整体重建；只是漏几句、或某段跨了长停顿，就地修补。
+    # 原先把这两种情况一起丢给兜底重建，等于把模型给的类型和标题全扔掉，
+    # 结果库里每段都变成「干货」，下游报告讲不出结构。
+    _model_broken = (len(_ordered) >= 3 and _valid < 2) or not _ordered
+    _need_patch = bool(_uncovered) or _pause_inside
+
+    _global_int = [
+        float(s["emotion_intensity"])
+        for s in sentences
+        if s.get("emotion_intensity") not in (None, "")
+    ]
+
+    def _seg_type_and_title(_members: list[dict[str, Any]]) -> tuple[str, str]:
+        _type, _title = derive_seg_meta(
+            _members,
+            is_first=False,
+            is_last=False,
+            turn_ms=(),
+            global_intensities=_global_int,
+        )
+        return _type, _title or ""
+
+    if _model_broken:
         if _uncovered:
             warnings.append(
                 f"L3 模型分段漏覆盖口播句 {[int(x['seq']) for x in _uncovered]}，harness 按口播停顿确定性兜底重建"
@@ -292,20 +311,50 @@ async def run_stage3_structure(
             _prev_end = int(_s["end_ms"])
         if _cur_s:
             _segs.append(_cur_s)
-        segments_json = [
-            {
-                "seq": i,
-                "seg_type": "干货",
-                "title": "",
-                "line_from": int(_g["first"]["seq"]),
-                "line_to": int(_g["last"]["seq"]),
-                "purpose": "",
-                "summary": f"口播句 {_g['first']['seq']}~{_g['last']['seq']}",
-                "emotion_level": stats.get("baseline_intensity") or 0,
-            }
-            for i, _g in enumerate(_segs, start=1)
-        ]
+
+        # 兜底重建也必须给出类型和标题，否则下游报告只能摊成一张无结构的表。
+        segments_json = []
+        for i, _g in enumerate(_segs, start=1):
+            _members = [
+                s for s in sentences
+                if int(_g["first"]["seq"]) <= int(s["seq"]) <= int(_g["last"]["seq"])
+            ]
+            _type, _title = derive_seg_meta(
+                _members,
+                is_first=(i == 1),
+                is_last=(i == len(_segs)),
+                turn_ms=(),
+                global_intensities=_global_int,
+                start_ms=int(_g["first"]["start_ms"]),
+                end_ms=int(_g["last"]["end_ms"]),
+            )
+            segments_json.append(
+                {
+                    "seq": i,
+                    "seg_type": _type,
+                    "title": _title or "",
+                    "line_from": int(_g["first"]["seq"]),
+                    "line_to": int(_g["last"]["seq"]),
+                    "purpose": "",
+                    "summary": f"口播句 {_g['first']['seq']}~{_g['last']['seq']}",
+                    "emotion_level": stats.get("baseline_intensity") or 0,
+                }
+            )
         warnings.append(f"L3 harness 兜底重建 {len(segments_json)} 个口播段（按停顿）")
+    elif _need_patch:
+        # 保住模型段，只把漏掉的连续句子补成新段，插回时间轴。
+        if _uncovered:
+            warnings.append(
+                f"L3 模型分段漏覆盖口播句 {[int(x['seq']) for x in _uncovered]}，已按停顿补段（保留模型原有分段）"
+            )
+        if _pause_inside:
+            warnings.append("L3 某段内部跨越长停顿（保留模型分段，未拆分）")
+
+        segments_json, _inserted = patch_missing_segments(
+            segments_json, sentences, _uncovered, _global_int
+        )
+        if _inserted:
+            warnings.append(f"L3 局部修补：补入 {_inserted} 个遗漏段")
 
     # --- L3b：段落内容扩写（轻量文案补全，固定免费档 flash，不走 pro） ---
     await report("L3", 65, "三层链路 · L3b 段落内容扩写…")
