@@ -84,6 +84,8 @@ async def _log_usage(
     """
     from uuid import UUID
 
+    from sqlalchemy import text
+
     from app import models as M
     from app.db import SessionLocal
 
@@ -98,6 +100,10 @@ async def _log_usage(
     for attempt in range(1, USAGE_LOG_MAX_ATTEMPTS + 1):
         try:
             async with SessionLocal() as session:
+                # 记账是旁路：默认 busy_timeout=30s，一旦主流程 session 正持写事务，
+                # 这里会原地等满 30s 再重试一次 = 每次模型调用白卡 1 分钟。
+                # 记账丢了可以按 scene/ref 对账，卡住主流程不可接受 → 2s 快速失败。
+                await session.execute(text("PRAGMA busy_timeout=2000"))
                 row = M.AiUsageLog(
                     provider=provider[:32],
                     scene=scene,
