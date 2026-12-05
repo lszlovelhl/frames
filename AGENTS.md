@@ -39,6 +39,17 @@ cd frontend && npm run build             # 前端必须能构建通过
    `self_review` 的自检 / 摘要重生成 / 闸门定向修订三条路径**全部空跑且无日志**
    （调用方都有 try/except 兜底，把问题彻底吞了）。回归测试见
    `tests/test_self_review_lookup.py`，里面有结构断言直接禁出现该写法。
+7. **不许对共享会话做无差别 `db.expunge_all()`。**
+   会话是调用方传进来的，里面除了脚本层还有 `BreakdownJob` / `Video`。
+   一把 `expunge_all()` 会把它们**一起摘出会话**，之后 `set_progress` /
+   `mark_done` / `mark_failed` 全写在游离对象上：不报错、`commit()` 照样返回成功，
+   但 `breakdown_jobs` 那行**永远不会 UPDATE** —— job 永久卡 `running / 50%`，
+   `evidence` 保持建表默认的 `{}`，日志里一个字都没有。
+   已踩过：`purge_three_layer` 结尾的 `db.expunge_all()`，让三层管线迁移以来
+   **每一次拆解都以 running 收场**（库里 38 条 done 全是 9 月旧五层链路留下的）。
+   要清 identity map 就**按模型白名单摘**（见 `_expunge_script_layer`），
+   终态写入前再用 `breakdown_jobs._reload_job` 兜一层。
+   回归测试见 `tests/test_job_attach.py`，含结构断言禁 `purge_three_layer` 出现该写法。
 
 ## 3. 双模型编排协议（DeepSeek × Qwen）
 

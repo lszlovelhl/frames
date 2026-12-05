@@ -856,6 +856,31 @@ class _PipelineAbort(Exception):
         self.message = message
 
 
+# purge 用 bulk delete 清脚本层，identity map 里残留的脚本层对象必须摘掉，
+# 否则后续 flush 会拿「已被删掉的行」去 UPDATE。
+# **只能摘脚本层**：早先这里是无差别 ``db.expunge_all()``，会把调用方传进来的
+# job / video 一起摘出会话。后果是静默的——三层链路里所有 set_progress /
+# mark_done / mark_failed 都写在游离对象上，commit 照常成功，但
+# ``breakdown_jobs`` 那一行永远不会 UPDATE，job 就这么永久卡在 running / 50%，
+# 且没有任何异常日志（见 AGENTS.md「回放基线」之外的另一条硬规则）。
+_SCRIPT_LAYER_MODELS = (
+    M.RefElementSource,
+    M.ScriptScript,
+    M.ScriptSentence,
+    M.ScriptEvidence,
+    M.ScriptTurnPoint,
+    M.ScriptEmotionCurve,
+    M.ScriptSegment,
+)
+
+
+def _expunge_script_layer(db: AsyncSession) -> None:
+    """只摘脚本层对象，保留 job / video 等调用方对象继续挂在会话上。"""
+    for obj in list(db.identity_map.values()):
+        if isinstance(obj, _SCRIPT_LAYER_MODELS):
+            db.expunge(obj)
+
+
 async def purge_three_layer(db: AsyncSession, video_id) -> None:
     """清掉本片的三层产物（脚本层整片重写 + 本片溯源），积木库行按 code 覆盖不删除。"""
     await db.execute(delete(M.RefElementSource).where(M.RefElementSource.source_video_id == video_id))
@@ -874,7 +899,7 @@ async def purge_three_layer(db: AsyncSession, video_id) -> None:
         await db.execute(delete(M.ScriptSegment).where(M.ScriptSegment.script_id.in_(script_ids)))
         await db.execute(delete(M.ScriptScript).where(M.ScriptScript.id.in_(script_ids)))
     await db.flush()
-    db.expunge_all()
+    _expunge_script_layer(db)
 
 
 async def _abort_cleanup(db: AsyncSession, video_id) -> None:
