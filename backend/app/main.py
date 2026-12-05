@@ -28,6 +28,7 @@ from app.routers import chat as chat_router
 from app.routers import collection as collection_router
 from app.routers import creations as creations_router
 from app.routers import elements as elements_router
+from app.routers import export as export_router
 from app.routers import feishu_webhook as feishu_webhook_router
 from app.routers import platforms as platforms_router
 from app.routers import prompts as prompts_router
@@ -187,6 +188,7 @@ app.include_router(providers_router.router)
 app.include_router(billing_router.router)
 app.include_router(breakdown_search_router.router)
 app.include_router(collection_router.router)
+app.include_router(export_router.router)
 
 # 本地媒体静态服务：/media/<work_dir>/...
 app.mount("/media", StaticFiles(directory=str(MEDIA_DIR)), name="media")
