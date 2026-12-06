@@ -56,9 +56,9 @@ cd frontend && npm run build             # 前端必须能构建通过
    自动 rollback 并把该会话的 ORM 对象**全部 expire** → 回到调用方读 `p.key`
    抛 `PendingRollbackError`。表相是「L5 R15 定点深度化调用失败」，跟余额毫无
    表面关系，且 `except: pass` 挡不住（异常发生在 try 之后）。
-   正确姿势见 `ai_provider.refresh_balance_quietly`：自带会话 + 30 分钟节流 +
-   `busy_timeout=200ms` 快速放弃 + 异常全吞；调用方先取标量再触发刷新。
-   回归测试见 `tests/test_balance_refresh.py`，含写锁占用场景与结构断言。
+   正确姿势见 `ai_provider.refresh_balance_standalone`：只读一次配置 → **关闭读事务**
+   → 网络请求 → 新开写连接更新单行；调用方 `_resolve_target` 先取标量、判 30 分钟
+   staleness 再触发，异常一律吞。别在别人的会话上顺手 `commit()`，也别在长事务里发 HTTP。
 
 ## 3. 双模型编排协议（DeepSeek × Qwen）
 
