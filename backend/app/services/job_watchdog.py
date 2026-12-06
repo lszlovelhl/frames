@@ -53,6 +53,27 @@ def timeout_reason(stage: str | None, message: str | None, budget: int) -> str:
     return reason
 
 
+# 进度心跳：预算再长也不能「一声不响地干等」。连续这么久没有 stage/pct 变化就判疑似卡死。
+# 取下限 3 分钟（模型单次调用 + 抽帧的正常空窗），上限 10 分钟，中间按预算 20% 走。
+STALL_MIN_SEC = 180
+STALL_MAX_SEC = 600
+
+
+def stall_seconds(budget: int) -> int:
+    """多久没有进度变化算卡死（秒）。"""
+    return int(min(STALL_MAX_SEC, max(STALL_MIN_SEC, budget * 0.2)))
+
+
+def stall_reason(stage: str | None, message: str | None, idle: float) -> str:
+    """心跳超时文案：和总预算超时区分开，一眼看出是「不吭声」而不是「跑太久」。"""
+    where = (stage or "").strip() or "unknown"
+    reason = f"约 {round(idle / 60)} 分钟没有进度变化（卡在 {where}），判疑似卡死"
+    tail = (message or "").strip()
+    if tail:
+        reason += f"：{tail[:60]}"
+    return reason
+
+
 def job_key(job_id: Any) -> str:
     """job id 统一成库里的存储形态（32 位十六进制，无横线）。
 
@@ -84,16 +105,44 @@ async def run_guarded(
     *,
     budget: int,
     on_timeout: Callable[[], Awaitable[None]],
+    progress_age: Callable[[], Awaitable[float | None]] | None = None,
+    stall_after: int | None = None,
+    poll: float = 15.0,
 ) -> tuple[bool, T | None]:
     """跑一段可能挂住的任务。返回 (是否按时完成, 结果)。
 
-    超时后先 ``on_timeout()`` 落 failed，再取消任务；取消不等待（挂住的协程本来
-    也不会响应取消），避免看门狗自己变成新的卡点。
+    两层保护：
+    - 总预算 ``budget``：到点必返，先 ``on_timeout()`` 落 failed，再取消任务；
+    - 进度心跳 ``progress_age``：给了就每 ``poll`` 秒问一次「离上次进度变化多少秒」，
+      超过 ``stall_after`` 立刻判卡死——比等满 27 分钟预算早得多。
+
+    取消不等待（挂住的协程本来也不会响应取消），避免看门狗自己变成新的卡点。
     """
     task: asyncio.Task[T] = asyncio.create_task(factory())
-    done, _pending = await asyncio.wait({task}, timeout=budget)
-    if task in done:
-        return True, task.result()
+    deadline = asyncio.get_running_loop().time() + budget
+    while True:
+        left = deadline - asyncio.get_running_loop().time()
+        if left <= 0:
+            break
+        done, _pending = await asyncio.wait({task}, timeout=min(poll, left))
+        if task in done:
+            return True, task.result()
+        if progress_age is None or stall_after is None:
+            continue
+        try:
+            age = await progress_age()
+        except Exception:  # noqa: BLE001 读不到心跳就按总预算兜底，不能因为查心跳把任务杀了
+            logger.warning("读取任务进度心跳失败", exc_info=True)
+            continue
+        if age is not None and age > stall_after:
+            logger.error("拆解任务约 %s 秒没有进度变化，判疑似卡死并标 failed", int(age))
+            try:
+                await on_timeout()
+            except Exception:  # noqa: BLE001
+                logger.exception("心跳超时标 failed 失败")
+            task.cancel()
+            return False, None
+
     logger.error("拆解任务超过 %s 秒未收尾，判超时并标 failed", budget)
     try:
         await on_timeout()

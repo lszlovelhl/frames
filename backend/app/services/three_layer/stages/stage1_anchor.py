@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Awaitable
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as M
@@ -157,12 +157,19 @@ async def run_stage1_anchor(
     await db.flush()
     await db.commit()
 
-    # 落库验证（软告警）：确认 script_script 真的持久化
+    # 落库验证（致命）：script 没进去，L4/L5 会拿着库里不存在的 id 一路跑到超时。
+    # 事故 2026-12-05：写库被锁 → commit 失败 → 只打一条 warning → 任务卡在 L5 直到看门狗收尾。
+    # 顺带修掉一个假告警：主键是 Uuid 列（库里存 32 位无横线），原来用 str(uuid) 带横线去查，
+    # 永远查不到，成功也报「不在数据库」。这里改用 ORM 条件，让列类型自己完成绑定。
     try:
-        _chk = await db.execute(text("SELECT 1 FROM script_script WHERE id=:sid"), {"sid": str(script.id)})
-        if not _chk.scalar():
-            logger.warning("落库验证告警：script.id=%s 不在数据库（commit 可能失败）", script.id)
-    except Exception as _e:
-        logger.warning("落库验证查询异常：%s", _e)
+        _hit = (
+            await db.execute(select(M.ScriptScript.id).where(M.ScriptScript.id == script.id))
+        ).first()
+    except Exception as _e:  # noqa: BLE001 查询都报错，说明连接/事务已经坏了
+        raise RuntimeError(f"script 落库校验查询失败：{str(_e)[:160]}") from _e
+    if _hit is None:
+        raise RuntimeError(
+            "script 未能落库（写库失败或被锁），后续阶段会找不到脚本，本次拆解终止"
+        )
 
     return script, data1, q1, verdict.as_dict()

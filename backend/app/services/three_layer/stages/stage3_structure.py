@@ -612,6 +612,11 @@ async def run_stage3_structure(
                 _mult = 0.85 + (0.15 * _i / max(_n - 1, 1))
                 _s.emotion_peak = round(min(_base * _mult, 10.0), 1)
 
+    # 重排 seq 必须两段式：ORM 逐条 UPDATE，中途会出现 (script_id, seq) 瞬时重复，
+    # 直接撞 UNIQUE 约束（真机复现：L3 patch 补段后整条流水线 IntegrityError 崩）。
+    for i, s in enumerate(seg_rows, start=1):
+        s.seq = -(i + 1000)
+    await db.flush()
     for i, s in enumerate(seg_rows, start=1):
         s.seq = i
     await db.flush()

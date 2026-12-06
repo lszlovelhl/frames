@@ -84,6 +84,8 @@ async def _log_usage(
     """
     from uuid import UUID
 
+    from sqlalchemy import text
+
     from app import models as M
     from app.db import SessionLocal
 
@@ -98,6 +100,10 @@ async def _log_usage(
     for attempt in range(1, USAGE_LOG_MAX_ATTEMPTS + 1):
         try:
             async with SessionLocal() as session:
+                # 记账是旁路：默认 busy_timeout=30s，一旦主流程 session 正持写事务，
+                # 这里会原地等满 30s 再重试一次 = 每次模型调用白卡 1 分钟。
+                # 记账丢了可以按 scene/ref 对账，卡住主流程不可接受 → 2s 快速失败。
+                await session.execute(text("PRAGMA busy_timeout=2000"))
                 row = M.AiUsageLog(
                     provider=provider[:32],
                     scene=scene,
@@ -167,14 +173,37 @@ async def _resolve_target(
                 )
             ).scalar_one_or_none()
             if p and p.api_key:
-                # 顺带把该服务商余额自动刷新一次（低频；失败静默）
-                try:
-                    from app.services.ai_provider import auto_refresh_balance
+                # 余额自动刷新放到 session 关闭之后做（独立短事务）。
+                # 事故：在读事务里发 HTTP 再 commit，SQLite 会读快照升级写锁失败，
+                # 把正在跑拆解的写事务一起带崩。失败静默，定额度了也不影响主流程。
+                checked = p.balance_checked_at
+                cfg = (p.key, p.base_url, p.api_key, model_id)
+                if checked is not None and checked.tzinfo is None:
+                    from datetime import timezone as _tz
 
-                    await auto_refresh_balance(session, p)
-                except Exception:  # noqa: BLE001
-                    pass
-                return p.key, p.base_url, p.api_key, model_id
+                    checked = checked.replace(tzinfo=_tz.utc)
+                from datetime import datetime as _dt
+                from datetime import timezone as _tz2
+
+                stale = checked is None or (
+                    _dt.now(_tz2.utc) - checked
+                ).total_seconds() > 1800
+            else:
+                cfg = None
+                stale = False
+        else:
+            cfg = None
+            stale = False
+
+    if cfg and stale:
+        try:
+            from app.services.ai_provider import refresh_balance_standalone
+
+            await refresh_balance_standalone(cfg[0])
+        except Exception:  # noqa: BLE001 余额查询/落库失败不影响本次调用
+            pass
+    if cfg:
+        return cfg[0], cfg[1], cfg[2], cfg[3]
 
     # 回退 env DeepSeek
     if DEEPSEEK_API_KEY:

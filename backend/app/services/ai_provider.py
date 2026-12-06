@@ -233,6 +233,49 @@ def _parse_balance_data(key: str, data: dict) -> float | None:
     return None
 
 
+async def refresh_balance_standalone(key: str) -> float | None:
+    """独立短事务刷新余额，返回新余额（拿不到就返回 None）。
+
+    为什么要单独一个函数（真实事故，2026-12-05）：原来是「在已经打开读事务的 session 里
+    发 HTTP 查余额，回来直接 commit」。SQLite 下这等于把读快照原地升级成写事务，
+    ``busy_timeout`` 完全不生效，直接抛 ``database is locked``。拆解流水线正在写库时，
+    这条 commit 就会把整个 pipeline 的 session 打成「transaction rolled back」，
+    结果 script 没落库、后面 L5 找不到行、任务挂在 running 直到看门狗收尾。
+
+    这里把顺序改成：只读一次配置 → **关闭读事务** → 网络请求 → 新开写连接更新单行。
+    调用方吞掉异常即可，余额刷新失败不能影响主流程。
+    """
+    from types import SimpleNamespace
+
+    from app.db import SessionLocal
+
+    async with SessionLocal() as s:
+        p = (
+            await s.execute(select(M.AiProvider).where(M.AiProvider.key == key).limit(1))
+        ).scalar_one_or_none()
+        if not p or p.balance_manual or not p.api_key:
+            return None
+        cfg = SimpleNamespace(key=p.key, api_key=p.api_key, base_url=p.base_url)
+
+    bal, _ = await fetch_balance(cfg)  # 网络请求发生在任何事务之外
+    if bal is None:
+        return None
+
+    from sqlalchemy import text as _sql
+
+    async with SessionLocal() as s:
+        await s.execute(
+            _sql(
+                "UPDATE ai_providers SET balance_cny=:b, "
+                "balance_checked_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP "
+                "WHERE key=:k"
+            ),
+            {"b": bal, "k": key},
+        )
+        await s.commit()
+    return bal
+
+
 async def auto_refresh_balance(db: AsyncSession, p: M.AiProvider) -> None:
     """自动查询并落库余额（仅支持接口查询的服务商；手动维护的不动）。"""
     if p.balance_manual or not p.api_key:
