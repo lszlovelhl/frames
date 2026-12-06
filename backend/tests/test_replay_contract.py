@@ -167,14 +167,22 @@ def test_契约文件格式合法():
 
 
 def test_seed_幂等():
-    """重复播种不应新增样本：样本 ID 由输入指纹决定。"""
+    """重复播种不应新增样本：同一份库里播两遍，第二遍必须是空转。
+
+    这里断的是「第二遍相对第一遍无新增」，不是「相对本次运行前的基线无新增」。
+    后者会把「活库」当基准：库里今天多了一位元素、别人往基线补了样本，测试就红，
+    跟播种逻辑是否幂等毫无关系（真踩过：探针写库 + 两处会话各自补基线）。
+    """
     import sys
 
     sys.path.insert(0, str(BACKEND / "scripts"))
     import replay_baseline as rb
 
-    before = len(list((BACKEND / ".replay" / "row").glob("*.json")))
+    rb.seed(rb.DEFAULT_DB, limit_scripts=1, verbose=False)
+    mid = len(list((BACKEND / ".replay" / "row").glob("*.json")))
+
     stats = rb.seed(rb.DEFAULT_DB, limit_scripts=1, verbose=False)
     after = len(list((BACKEND / ".replay" / "row").glob("*.json")))
-    assert after == before, "播种不是幂等的，会污染基线"
-    assert stats["sentences"] >= 0
+
+    assert after == mid, f"播种不是幂等的：第二遍多出 {after - mid} 条"
+    assert stats["dedup"] > 0, "第二遍应当全部命中去重，dedup 计数为 0 说明去重没生效"
