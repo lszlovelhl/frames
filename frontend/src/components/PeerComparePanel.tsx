@@ -9,6 +9,7 @@ import { api, type PeerCompareProfile, type PeerCompareResult, type VideoItem } 
  */
 const VERDICT_TONE: Record<string, string> = {
   一致: "text-[var(--text-3)]",
+  参考: "text-[var(--text-3)]",
   你偏多: "text-amber-400",
   你偏少: "text-sky-400",
 };

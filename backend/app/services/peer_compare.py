@@ -198,6 +198,10 @@ def compare(
     a = profile(mine)
     b = profile(peer)
 
+    # 段数与时长是绝对量，长视频天然吃亏/占优，只作参考不给"偏多偏少"，
+    # 真正可比的结论交给段密度与阶段占比。
+    REFERENCE_ONLY = {"segment_count", "duration_s"}
+
     dims = []
     for key, label, unit in (
         ("segment_count", "段数", "段"),
@@ -213,7 +217,7 @@ def compare(
                 "mine": va,
                 "peer": vb,
                 "unit": unit,
-                "verdict": _verdict(float(va), float(vb)),
+                "verdict": "参考" if key in REFERENCE_ONLY else _verdict(float(va), float(vb)),
                 "diff": round(float(vb) - float(va), 1),
             }
         )

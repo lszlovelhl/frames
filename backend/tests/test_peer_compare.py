@@ -146,3 +146,11 @@ def test_zero_elements_surfaces_extraction_gap():
     out = peer_compare.compare(mine, PEER)
     dims = [s["dimension"] for s in out["suggestions"]]
     assert "元素抽取" in dims
+
+
+def test_absolute_metrics_are_reference_only():
+    out = peer_compare.compare(MINE, PEER)
+    verdicts = {d["key"]: d["verdict"] for d in out["dimensions"]}
+    assert verdicts["segment_count"] == "参考"
+    assert verdicts["duration_s"] == "参考"
+    assert verdicts["density_per_min"] != "参考"
