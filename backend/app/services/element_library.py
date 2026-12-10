@@ -433,6 +433,17 @@ async def list_elements(
         return (STATUS_ORDER.get(_row_status(item[1]), 4), -stamp)
 
     picked.sort(key=_rank)
+    # 按 (表, id) 去重：历史库里存在同 id 的重复行（lib_copywriting 表没有主键约束，
+    # 迁移时重复写入过 4 组），不去重会导致前端 React key 冲突、列表里同一元素出现两次。
+    deduped: list[tuple[str, object]] = []
+    seen: set[tuple[str, str]] = set()
+    for name, r in picked:
+        key = (name, str(r.id))
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append((name, r))
+    picked = deduped
     total = len(picked)
     picked = picked[:limit]
 

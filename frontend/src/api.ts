@@ -627,6 +627,28 @@ export const api = {
         reason: string;
       }>;
     }>(`/api/elements/topics/structure?limit=${limit}`),
+  /** 话术爆款元素体检：八类元素覆盖率 + 前3秒弱钩子 */
+  copyTags: (limit = 500) =>
+    request<{
+      total: number;
+      coverage: Array<{ element: string; count: number; pct: number }>;
+      gaps: string[];
+      bare: number;
+      avg_tags: number;
+      sources: { copywriting: number; quote: number; hook: number };
+      hooks: {
+        checked: number;
+        weak: number;
+        items: Array<{ id: string; name: string; position: string; elements: string[] }>;
+      };
+      items: Array<{
+        id: string;
+        name: string;
+        elements: string[];
+        hits: Record<string, string[]>;
+        count: number;
+      }>;
+    }>(`/api/elements/copy/tags?limit=${limit}`),
   // ---- 语义检索（向量）----
   semanticSearch: (params: { q: string; table?: string; top_k?: number }) => {
     const sp = new URLSearchParams();

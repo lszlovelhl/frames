@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import chat
 from app.db import get_session
-from app.services import billing, biz_type, element_library, embedding as emb_service
+from app.services import billing, biz_type, element_library, embedding as emb_service, viral_elements
 
 router = APIRouter()
 
@@ -127,6 +127,55 @@ async def topics_structure(limit: int = 300, db: AsyncSession = Depends(get_sess
         "needs_review": sum(1 for it in items if it["needs_review"]),
         "items": items,
     }
+
+
+@router.get("/api/elements/copy/tags")
+async def copy_tags(limit: int = 500, db: AsyncSession = Depends(get_session)):
+    """话术爆款元素体检：给话术库（copywriting + quote）与钩子打标签，返回覆盖率与缺项。
+
+    纯规则标注（不调模型、不改表），口径见 ``services.viral_elements``。
+    """
+    lim = max(1, min(limit, 2000))
+    copy_rows = (
+        await db.execute(
+            text(
+                "SELECT id, name, sentence_pattern, example_text, mechanism, copy_type, rhetoric "
+                "FROM lib_copywriting ORDER BY created_at DESC LIMIT :lim"
+            ),
+            {"lim": lim},
+        )
+    ).fetchall()
+    quote_rows = (
+        await db.execute(
+            text(
+                "SELECT id, text, structure, rewrite_template, mechanism "
+                "FROM lib_quote ORDER BY created_at DESC LIMIT :lim"
+            ),
+            {"lim": lim},
+        )
+    ).fetchall()
+    hook_rows = (
+        await db.execute(
+            text(
+                "SELECT id, name, position, sentence_pattern, expected_effect, mechanism "
+                "FROM lib_hook ORDER BY created_at DESC LIMIT :lim"
+            ),
+            {"lim": lim},
+        )
+    ).fetchall()
+
+    copies = [dict(r._mapping) for r in copy_rows]
+    quotes = [dict(r._mapping) for r in quote_rows]
+    hooks = [dict(r._mapping) for r in hook_rows]
+
+    summary = viral_elements.summarize([*copies, *quotes])
+    summary["sources"] = {"copywriting": len(copies), "quote": len(quotes), "hook": len(hooks)}
+    summary["hooks"] = viral_elements.hook_check(hooks)
+    summary["items"] = [
+        {"id": str(m["id"]), "name": m.get("name") or m.get("text") or "", **viral_elements.tag_row(m)}
+        for m in copies[:30]
+    ]
+    return summary
 
 
 class ElementMixBody(BaseModel):
