@@ -102,6 +102,44 @@ export interface VideoItem {
   latest_analysis?: { id: string; status: string; current_layer: number; summary: Record<string, unknown> } | null;
 }
 
+export interface PeerCompareProfile {
+  title: string;
+  segment_count: number;
+  duration_s: number;
+  video_duration_s: number;
+  coverage_pct: number;
+  density_per_min: number;
+  avg_segment_s: number;
+  phase_pct: Record<string, number>;
+  role_sequence: string[];
+  missing: string[];
+  peak_at_pct: number | null;
+  has_turn: boolean;
+  has_cta: boolean;
+  elements: {
+    total: number;
+    coverage: Array<{ element: string; count: number; pct: number }>;
+    gaps: string[];
+  };
+  data_quality: string[];
+}
+
+export interface PeerCompareResult {
+  mine: PeerCompareProfile;
+  peer: PeerCompareProfile;
+  dimensions: Array<{
+    key: string;
+    label: string;
+    mine: number;
+    peer: number;
+    unit: string;
+    verdict: string;
+    diff: number | null;
+  }>;
+  suggestions: Array<{ dimension: string; action: string; why: string }>;
+  compliance: { mode: string; note: string };
+}
+
 export interface VideoStatsComment {
   comment_id: string;
   user_name: string;
@@ -595,6 +633,11 @@ export const api = {
   /** 拆解质量总览：每条任务的成稿分与元素库覆盖情况 */
   qualityOverview: () => request<{ items: QualityOverviewItem[] }>("/api/analyses/quality-overview"),
 
+  /** 同行结构对标：两条已拆解视频比结构，不产出可替换文案 */
+  comparePeer: (analysisId: string, peerId: string) =>
+    request<PeerCompareResult>(
+      `/api/analyses/${analysisId}/compare?peer=${encodeURIComponent(peerId)}`,
+    ),
   getAnalysis: (analysisId: string) => request<AnalysisResult>(`/api/analyses/${analysisId}`),
   getVideoDetail: (videoId: string) =>
     request<VideoItem & { detail: VideoDetail; stats?: VideoStatsView }>(`/api/videos/${videoId}/detail`),
