@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BASE, api, type AnalysisResult, type ElementInfo, type FrameInfo, type SegmentInfo, type VideoItem, type VideoStatsHistoryPoint, type VideoStatsHistoryView, type VideoStatsView } from "../api";
+import { SegmentsPanel } from "./ResultPanels";
 
 /* ---------------- 工具 ---------------- */
 function fmt(ms: number): string {
@@ -1081,7 +1082,10 @@ export default function VideoBreakdown({ video, result, onCreateWithElements }: 
         )}
         {activeTab === "curve" && <L2Panel c={l2c} />}
         {activeTab === "segments" && (
-          <SegmentsFromScript fullScript={result.full_script} />
+          <>
+            <SegmentsPanel segments={segments} />
+            <SegmentsFromScript fullScript={result.full_script} />
+          </>
         )}
         {activeTab === "elements" && (
           <ElementsPanel elements={elements} segments={segments} onSeek={seekTo} onReview={reviewElement} onCreateWithElements={onCreateWithElements} />
