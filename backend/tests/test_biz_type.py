@@ -56,3 +56,24 @@ def test_classify_row_accepts_mapping():
 def test_distribution_covers_five_types():
     d = biz_type.distribution(["流量型", "流量型", "认知型", None])
     assert d == {"流量型": 2, "变现型": 0, "人设型": 0, "认知型": 1, "案例型": 0}
+
+
+def test_first_person_title_marks_persona_even_with_emotion_value():
+    r = biz_type.classify(name="一个人做产品，我最怕别人夸我", value_type="情绪")
+    assert r["biz_type"] == "人设型"
+    assert any("第一人称" in h for h in r["hits"]["人设型"])
+
+
+def test_emotion_value_alone_does_not_force_traffic():
+    r = biz_type.classify(name="拆机前我必须做的三件蠢事", value_type="情绪")
+    assert r["biz_type"] == "人设型"
+
+
+def test_case_comparison_title_beats_practical_prior():
+    r = biz_type.classify(name="同一台机器，两种剪法，完播率差了一倍", value_type="实用")
+    assert r["biz_type"] == "案例型"
+
+
+def test_method_word_alone_does_not_make_case():
+    r = biz_type.classify(name="关灯刷手机，谁在偷偷伤你的眼", angle="实测频闪", value_type="实用")
+    assert r["biz_type"] == "认知型"
