@@ -171,6 +171,14 @@ export interface SegmentInfo {
   payoff_point: boolean;
   emotion_level: number | null;
   summary: string | null;
+  /** 结构标注（后端推导）：叙事角色 钩子/铺垫/推进/转折/高潮/落点 */
+  role?: string | null;
+  /** 阶段色带：开场/展开/转折/高潮/收束 */
+  phase?: string | null;
+  /** 占全片时长比例 0~1 */
+  ratio?: number | null;
+  /** 角色判定依据（hover 提示） */
+  role_hint?: string | null;
 }
 
 export interface NoteInfo {
@@ -600,6 +608,25 @@ export const api = {
     const qs = sp.toString();
     return request<ElementListResp>(`/api/elements${qs ? `?${qs}` : ""}`);
   },
+  /** 选题结构体检：商业五分型分布（流量/变现/人设/认知/案例） */
+  topicsStructure: (limit = 300) =>
+    request<{
+      total: number;
+      distribution: Record<string, number>;
+      dominant: string | null;
+      gaps: string[];
+      needs_review: number;
+      items: Array<{
+        id: string;
+        name: string;
+        value_type: string;
+        biz_type: string;
+        secondary: string | null;
+        confidence: number;
+        needs_review: boolean;
+        reason: string;
+      }>;
+    }>(`/api/elements/topics/structure?limit=${limit}`),
   // ---- 语义检索（向量）----
   semanticSearch: (params: { q: string; table?: string; top_k?: number }) => {
     const sp = new URLSearchParams();

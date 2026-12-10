@@ -49,6 +49,9 @@ export default function ElementsView({ onOpenInLibrary, onCreateWithElements }: 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [verOpen, setVerOpen] = useState<Set<string>>(new Set());
 
+  // ---- 选题商业分型结构 ----
+  const [bizStruct, setBizStruct] = useState<Awaited<ReturnType<typeof api.topicsStructure>> | null>(null);
+
   // ---- 语义搜索（向量）----
   const [searchMode, setSearchMode] = useState<"keyword" | "semantic">("keyword");
   const [semanticTable, setSemanticTable] = useState<string>("all");
@@ -81,6 +84,25 @@ export default function ElementsView({ onOpenInLibrary, onCreateWithElements }: 
     })();
     return () => { cancelled = true; };
   }, [searchMode, debouncedQ, semanticTable]);
+
+  useEffect(() => {
+    if (category !== "选题") {
+      setBizStruct(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .topicsStructure(300)
+      .then((d) => {
+        if (!cancelled) setBizStruct(d);
+      })
+      .catch(() => {
+        if (!cancelled) setBizStruct(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [category]);
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedQ(q.trim()), 400);
@@ -225,6 +247,11 @@ export default function ElementsView({ onOpenInLibrary, onCreateWithElements }: 
           );
         })}
       </div>
+
+      {/* 选题结构体检：仅在选题分类下出现 */}
+      {category === "选题" && bizStruct && bizStruct.total > 0 && (
+        <TopicsStructureCard data={bizStruct} />
+      )}
 
       {/* 过滤行 */}
       <div className="mb-5 flex flex-wrap gap-2">
@@ -498,6 +525,80 @@ export default function ElementsView({ onOpenInLibrary, onCreateWithElements }: 
 
       {editing && <AdjustModal e={editing} onClose={() => setEditing(null)} onSave={(patch) => void review(editing.id, "adjust", patch)} />}
     </div>
+  );
+}
+
+const BIZ_META: Record<string, { bar: string; hint: string }> = {
+  流量型: { bar: "bg-rose-400/60", hint: "搏曝光与完播，靠热点/争议/情绪" },
+  变现型: { bar: "bg-emerald-400/60", hint: "直接导向商品、私域或成交" },
+  人设型: { bar: "bg-violet-400/60", hint: "建立信任与身份认同" },
+  认知型: { bar: "bg-sky-400/60", hint: "输出知识观点，改变判断" },
+  案例型: { bar: "bg-amber-400/60", hint: "用具体人与结果做证据" },
+};
+
+function TopicsStructureCard({
+  data,
+}: {
+  data: {
+    total: number;
+    distribution: Record<string, number>;
+    dominant: string | null;
+    gaps: string[];
+    needs_review: number;
+  };
+}) {
+  const entries = Object.entries(BIZ_META).map(([k, meta]) => ({
+    key: k,
+    ...meta,
+    count: data.distribution[k] ?? 0,
+  }));
+  const max = Math.max(...entries.map((e) => e.count), 1);
+  const skewed = data.gaps.length >= 3;
+
+  return (
+    <section className="mb-5 rounded-xl border border-[var(--separator-soft)] bg-[var(--bg-card)] p-4">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <h3 className="text-sm font-medium text-[var(--text-1)]">选题结构 · {data.total} 条</h3>
+        <span className="rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10px] text-[var(--text-3)]">
+          怎么勾人 × 干什么活
+        </span>
+        {skewed ? (
+          <span className="ml-auto rounded bg-amber-400/10 px-2 py-0.5 text-[11px] text-amber-300">
+            结构偏科：缺 3 型以上
+          </span>
+        ) : data.gaps.length > 0 ? (
+          <span className="ml-auto text-[11px] text-[var(--text-3)]">缺位：{data.gaps.join("、")}</span>
+        ) : (
+          <span className="ml-auto text-[11px] text-emerald-300">五型齐全</span>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        {entries.map((e) => {
+          const pct = data.total ? Math.round((e.count / data.total) * 100) : 0;
+          return (
+            <div key={e.key} className="flex items-center gap-2" title={e.hint}>
+              <span className="w-16 shrink-0 text-[11px] text-[var(--text-2)]">{e.key}</span>
+              <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--bg-hover)]">
+                <div
+                  className={`h-full rounded-full ${e.bar}`}
+                  style={{ width: `${Math.max((e.count / max) * 100, e.count ? 3 : 0)}%` }}
+                />
+              </div>
+              <span className="w-16 shrink-0 text-right font-mono text-[11px] text-[var(--text-3)]">
+                {e.count} · {pct}%
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-3)]">
+        <span>主型：{data.dominant ?? "—"}</span>
+        {data.needs_review > 0 ? <span>待人工确认 {data.needs_review} 条</span> : null}
+        <span className="ml-auto">纯规则推导，不调模型</span>
+      </div>
+    </section>
   );
 }
 

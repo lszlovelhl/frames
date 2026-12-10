@@ -15,6 +15,110 @@ function segColor(type: string): string {
   return TYPE_COLORS[type] ?? "bg-zinc-400/10 text-[var(--text-2)] border-zinc-400/20";
 }
 
+/* ---------------- 结构色带：叙事角色 → 颜色 ---------------- */
+
+function fmtTime(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "--:--";
+  const s = Math.floor(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+const ROLE_COLORS: Record<string, string> = {
+  钩子: "bg-rose-400/20 text-rose-300 border-rose-400/30",
+  铺垫: "bg-zinc-400/15 text-[var(--text-2)] border-zinc-400/25",
+  推进: "bg-sky-400/15 text-sky-300 border-sky-400/25",
+  转折: "bg-violet-400/20 text-violet-300 border-violet-400/30",
+  高潮: "bg-amber-400/20 text-amber-300 border-amber-400/30",
+  落点: "bg-emerald-400/20 text-emerald-300 border-emerald-400/30",
+};
+
+const PHASE_BARS: Record<string, string> = {
+  开场: "bg-rose-400/70",
+  展开: "bg-sky-400/55",
+  转折: "bg-violet-400/70",
+  高潮: "bg-amber-400/85",
+  收束: "bg-emerald-400/70",
+};
+
+const ROLE_BY_TYPE: Record<string, string> = {
+  钩子: "钩子",
+  铺垫: "铺垫",
+  冲突: "转折",
+  转折: "转折",
+  高潮: "高潮",
+  干货: "推进",
+  CTA: "落点",
+};
+
+const PHASE_BY_ROLE: Record<string, string> = {
+  钩子: "开场",
+  铺垫: "展开",
+  推进: "展开",
+  转折: "转折",
+  高潮: "高潮",
+  落点: "收束",
+};
+
+/** 老数据没有后端标注时，用同一套口径在前端兜底推导，保证色带不空。 */
+function roleOf(sg: SegmentInfo): string {
+  if (sg.role) return sg.role;
+  if (sg.seq === 1) return "钩子";
+  return ROLE_BY_TYPE[sg.type] ?? "推进";
+}
+
+function phaseOf(sg: SegmentInfo): string {
+  if (sg.phase) return sg.phase;
+  return PHASE_BY_ROLE[roleOf(sg)] ?? "展开";
+}
+
+function ratioOf(sg: SegmentInfo, total: number): number {
+  if (typeof sg.ratio === "number" && sg.ratio > 0) return sg.ratio;
+  const span = Math.max(sg.end_ms - sg.start_ms, 0);
+  return total > 0 ? span / total : 0;
+}
+
+function StructureRibbon({ segments }: { segments: SegmentInfo[] }) {
+  const total = Math.max(
+    ...segments.map((s) => Math.max(s.end_ms - s.start_ms, 0)),
+    0,
+  );
+  const sum = segments.reduce((acc, s) => acc + Math.max(s.end_ms - s.start_ms, 0), 0);
+  const denom = sum || total;
+  const used = Array.from(new Set(segments.map(phaseOf)));
+
+  return (
+    <div className="mb-3">
+      <div className="flex h-2.5 w-full gap-[2px] overflow-hidden rounded-full bg-[var(--bg-hover)]">
+        {segments.map((sg) => {
+          const role = roleOf(sg);
+          const phase = phaseOf(sg);
+          return (
+            <div
+              key={sg.seq}
+              title={`${role} · ${sg.title ?? sg.type}  ${fmtTime(sg.start_ms)}–${fmtTime(sg.end_ms)}${
+                sg.role_hint ? `\n${sg.role_hint}` : ""
+              }`}
+              className={`min-w-[4px] rounded-[2px] transition-opacity hover:opacity-80 ${PHASE_BARS[phase] ?? "bg-zinc-500/50"}`}
+              style={{ flexGrow: ratioOf(sg, denom), flexBasis: 0 }}
+            />
+          );
+        })}
+      </div>
+      <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[10px] text-[var(--text-3)]">
+        {["开场", "展开", "转折", "高潮", "收束"]
+          .filter((p) => used.includes(p))
+          .map((p) => (
+            <span key={p} className="flex items-center gap-1">
+              <i className={`inline-block h-1.5 w-3 rounded-sm ${PHASE_BARS[p]}`} />
+              {p}
+            </span>
+          ))}
+        <span className="ml-auto">按真实时长占比 · 悬停看判定依据</span>
+      </div>
+    </div>
+  );
+}
+
 function card(label: string, children: ReactNode): ReactNode {
   return (
     <section className="rounded-xl border border-[var(--separator-soft)] bg-[var(--bg-card)] p-4">
@@ -81,13 +185,22 @@ export function SegmentsPanel({ segments }: { segments: SegmentInfo[] }): ReactN
     return null;
   }
   return card(`结构线 · ${segments.length} 段`, (
-    <div className="flex flex-col gap-2">
+    <>
+      <StructureRibbon segments={segments} />
+      <div className="flex flex-col gap-2">
       {segments.map((sg) => {
+        const role = roleOf(sg);
         return (
           <div key={sg.seq} className="flex gap-3 rounded-lg border border-[var(--separator-soft)] bg-[var(--bg-hover)] p-3">
             <div className="flex w-7 shrink-0 items-center justify-center rounded bg-[var(--bg-hover)] text-xs text-[var(--text-2)]">{sg.seq}</div>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
+                <span
+                  title={sg.role_hint ?? undefined}
+                  className={`rounded border px-1.5 py-0.5 text-[11px] ${ROLE_COLORS[role] ?? ROLE_COLORS["推进"]}`}
+                >
+                  {role}
+                </span>
                 <span className={`rounded border px-1.5 py-0.5 text-[11px] ${segColor(sg.type)}`}>{sg.type}</span>
                 {sg.title ? <span className="text-sm font-medium text-[var(--text-1)]">{sg.title}</span> : null}
                 {sg.hook_point ? <span className="text-[10px] text-rose-300">HOOK</span> : null}
@@ -101,7 +214,8 @@ export function SegmentsPanel({ segments }: { segments: SegmentInfo[] }): ReactN
           </div>
         );
       })}
-    </div>
+      </div>
+    </>
   ));
 }
 
