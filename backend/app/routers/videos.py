@@ -44,6 +44,7 @@ from app.services.three_layer.quality_feedback import (
 )
 from app.services.categorize import classify_category
 from app.services import billing
+from app.services import peer_compare
 from app.services.media_prep import ensure_media, subtitle_for_breakdown
 from app.services.media_prep import work_dir_for as _work_dir_for
 from app.services.runtime_config import breakdown_alias
@@ -536,6 +537,29 @@ async def get_analysis(
     """单次拆解结果（承载表：breakdown_jobs；结果现场聚合自三层分库）。"""
     job = await _job_or_404(db, analysis_id)
     return await analysis_result(db, job)
+
+
+@router.get("/api/analyses/{analysis_id}/compare")
+async def compare_peer_structure(
+    analysis_id: str, peer: str, db: AsyncSession = Depends(get_session)
+):
+    """同行结构对标：两条已拆解视频 → 结构差异 + 缺口动作建议。
+
+    合规口径见 services/peer_compare.py：只比结构与元素覆盖，
+    不抓对方主页、不回显对方原文、不产出可替换文案。
+    """
+    if peer == analysis_id:
+        raise HTTPException(status_code=400, detail="同一份拆解不能和自己对标")
+    mine_job = await _job_or_404(db, analysis_id)
+    peer_job = await _job_or_404(db, peer)
+    mine = await analysis_result(db, mine_job)
+    other = await analysis_result(db, peer_job)
+    return peer_compare.compare(
+        mine,
+        other,
+        mine_title=(mine.get("video") or {}).get("title") or "",
+        peer_title=(other.get("video") or {}).get("title") or "",
+    )
 
 
 @router.get("/api/analyses/{analysis_id}/quality")
