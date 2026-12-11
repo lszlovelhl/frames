@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """提示词漂移只读检查。
 
 逐 code 比对代码内置 ``TEMPLATES`` 与数据库 ``prompt_templates`` 的 active 行，

@@ -1,10 +1,11 @@
 """三层流水线拆解阶段模块结构与协调器单元测试。"""
 import pytest
+
 from app.services.three_layer.pipeline import (
     Progress,
-    _PipelineAbort,
     _abort_cleanup,
     _classify_route,
+    _PipelineAbort,
     purge_three_layer,
     run_three_layer,
 )

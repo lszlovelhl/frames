@@ -7,12 +7,12 @@
 from __future__ import annotations
 
 import glob
-import json
 import logging
-import re
 import os
+import re
 import subprocess
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 from sqlalchemy import delete, select

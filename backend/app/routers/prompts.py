@@ -1,6 +1,5 @@
 """提示词管理路由：分层/创作提示词模板的版本管理与热生效。"""
 
-from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field

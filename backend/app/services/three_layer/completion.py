@@ -18,7 +18,8 @@ Stage4 句子标记（``is_hook`` / ``is_turn`` / ``is_peak`` / ``sentence_funct
 """
 from __future__ import annotations
 
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 # ---------------- 驱动类型目录（含权重，供质量门/汇总复用） ----------------
 DRIVER_HOOK_OPEN = "hook_open"

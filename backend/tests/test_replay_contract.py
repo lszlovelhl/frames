@@ -36,8 +36,9 @@ def test_canonical_能吃Verdict对象():
     这是 frames 唯一特殊的集成点；走错分支会退化成 str(obj)，
     那样每次回放指纹都不一样。
     """
-    from app.services.three_layer.validate import Validator
     from replay_guard import canonical
+
+    from app.services.three_layer.validate import Validator
 
     v = Validator(duration_ms=0, raw_by_seq={}, raw_by_id={}, raw_chain=[], shot_descs=[], whitelists={})
     verdict = v.validate("lib_hook", {"code": "x"}, label="测试")
@@ -49,8 +50,9 @@ def test_canonical_能吃Verdict对象():
 
 def test_canonical_对Verdict稳定():
     """同一份 Verdict 两次规范化必须是同一指纹，否则基线全是假变化。"""
-    from app.services.three_layer.validate import Validator
     from replay_guard import canonical, fingerprint
+
+    from app.services.three_layer.validate import Validator
 
     def build():
         v = Validator(duration_ms=0, raw_by_seq={}, raw_by_id={}, raw_chain=[], shot_descs=[], whitelists={})

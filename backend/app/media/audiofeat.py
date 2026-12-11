@@ -76,15 +76,14 @@ def split_bgm(audio_path: str, out_dir: Path, model: str = "htdemucs") -> dict[s
     """demucs 分离 vocals / no_vocal(bgm)。返回文件路径或失败原因。"""
     out_dir.mkdir(parents=True, exist_ok=True)
     try:
-        from demucs.pretrained import get_model
-        from demucs.apply import apply_model
         import torch
         import torchaudio
+        from demucs.apply import apply_model
+        from demucs.pretrained import get_model
     except ImportError:
         return {"ok": False, "reason": "demucs/torch 未安装（BGM 分离暂不可用）"}
 
     try:
-        import numpy as np
 
         audio, sr = torchaudio.load(audio_path)
         if audio.shape[0] > 1:

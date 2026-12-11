@@ -3,7 +3,6 @@ import asyncio
 import base64
 import logging
 import uuid
-from pathlib import Path
 
 from app.media import cookies as cookie_store
 
@@ -176,7 +175,7 @@ async def start_qr_login(platform: str) -> dict:
             "status": "waiting",
         }
         
-    except Exception as e:
+    except Exception:
         logger.exception("启动扫码登录失败")
         if session.get("browser"):
             await session["browser"].close()
@@ -352,7 +351,7 @@ async def _check_login_status(session_id: str):
         if session["status"] != "success":
             session["status"] = "expired"
             
-    except Exception as e:
+    except Exception:
         logger.exception("检查登录状态失败")
         session["status"] = "expired"
     finally:

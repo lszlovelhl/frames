@@ -14,7 +14,8 @@ L3 模型分段一旦被判「覆盖不全」或「颗粒度过粗」，`stage3_
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Sequence
+from collections.abc import Iterable, Sequence
+from typing import Any
 
 # 口播里高频出现、但作为标题开头的「废话」，砍掉才像标题。
 _FILLER_PREFIXES: tuple[str, ...] = (

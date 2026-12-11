@@ -10,6 +10,7 @@ DEEPSEEK_* 旧配置（provider 记 deepseek），保证老链路不坏。
 """
 import asyncio
 import logging
+from datetime import UTC
 
 import httpx
 
@@ -173,7 +174,7 @@ async def _refresh_negative_balances() -> None:
     _NEG_BALANCE_REFRESH_AT = now
 
     try:
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         from sqlalchemy import select
 
@@ -193,9 +194,9 @@ async def _refresh_negative_balances() -> None:
 
         for key, _bal, checked in rows:
             if checked is not None and checked.tzinfo is None:
-                checked = checked.replace(tzinfo=timezone.utc)
+                checked = checked.replace(tzinfo=UTC)
             stale = checked is None or (
-                datetime.now(timezone.utc) - checked
+                datetime.now(UTC) - checked
             ).total_seconds() > _NEG_BALANCE_STALE_SEC
             if not stale:
                 continue
@@ -242,14 +243,12 @@ async def _resolve_target(
                 checked = p.balance_checked_at
                 cfg = (p.key, p.base_url, p.api_key, model_id)
                 if checked is not None and checked.tzinfo is None:
-                    from datetime import timezone as _tz
 
-                    checked = checked.replace(tzinfo=_tz.utc)
+                    checked = checked.replace(tzinfo=UTC)
                 from datetime import datetime as _dt
-                from datetime import timezone as _tz2
 
                 stale = checked is None or (
-                    _dt.now(_tz2.utc) - checked
+                    _dt.now(UTC) - checked
                 ).total_seconds() > 1800
             else:
                 cfg = None

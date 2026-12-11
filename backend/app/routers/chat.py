@@ -279,8 +279,9 @@ async def _handle_breakdown(db, url, session_id, message: str = "") -> tuple[str
     多步工作流（plan→act）：用户同时要求"拆解+写文案"时，
     挂文案待办，拆解完成后自动生成，不用再单独说一遍。
     """
-    from app.routers.videos import create_video
     from sqlalchemy import text as sa_text
+
+    from app.routers.videos import create_video
 
     if not url:
         return "发个视频链接给我，我帮你拆解。支持抖音/B站/YouTube。", {}
@@ -368,10 +369,13 @@ async def _handle_get_result(db, video_id) -> str:
 
                 seg_text = "\n".join(seg_lines) if seg_lines else "  （暂无）"
 
-                # 查用户偏好
+                # 查用户偏好（本函数只拿到 video_id，没有 session 上下文：
+                # 按 last_job_id 反查最近一次的会话，取不到就当无偏好。原写法用了未定义的
+                # session_id，查结果走到这一步必然 NameError）
                 prefs_row = (await db.execute(sa_text(
-                    "SELECT preferences FROM chat_sessions WHERE id=:sid"
-                ), {"sid": session_id})).fetchone()
+                    "SELECT preferences FROM chat_sessions WHERE last_job_id=:jid "
+                    "ORDER BY updated_at DESC LIMIT 1"
+                ), {"jid": video_id})).fetchone()
                 prefs = prefs_row[0] if prefs_row else ""
 
                 # 根据偏好调整结果展示
@@ -493,13 +497,14 @@ async def _handle_remember(db, user_id, content, raw_message="") -> str:
         return "记住什么？比如：「记住我喜欢口播类视频」"
     try:
         from sqlalchemy import text as sa_text
+
         from app.services.memory_search import (
             bm25_score,
             find_pending_memory,
             find_similar_memory,
             reject_pending,
-            remember as remember_with_vec,
         )
+        from app.services.memory_search import remember as remember_with_vec
 
         # 纠正信号：用户明确推翻/改写旧记忆（"其实""不是…是…""改成""换成""纠正""错了"）
         correction_hints = ("其实", "不是", "改成", "改为", "换成", "纠正", "错了", "不对", "更新为", "重新")
@@ -900,7 +905,6 @@ async def chat(
 
     # 3.5 自动记忆：从用户消息中提取视频类型偏好
     try:
-        import re as _re
         types = ["口播", "剧情", "vlog", "测评", "教程", "带货", "美食", "旅行", "知识", "情感"]
         found = [t for t in types if t in message]
         if found and intent != "remember":
@@ -940,6 +944,7 @@ async def chat(
     # 4.5 记忆结晶（Auto-Dream）：异步后台跑，24 小时一次，不阻塞响应
     try:
         import asyncio
+
         from app.services.memory_dream import run_dream_background
         asyncio.create_task(run_dream_background())
         logger.info("已触发记忆结晶后台任务")
@@ -962,8 +967,9 @@ async def _handle_chat_stream(
 
     注入顺序与 ``_handle_chat`` 保持对等：记忆 → 会话回顾 → 历史拆解参考。
     """
-    import httpx
     import json as _json
+
+    import httpx
     try:
         async with httpx.AsyncClient() as client:
             ctx = f"\n我对用户的了解：{memories}" if memories else ""
@@ -1262,8 +1268,10 @@ async def fork_session(
     用于：对某条 AI 回复不满意，从它之后换个方向继续，原会话保留。
     返回 {session_id, messages}。
     """
+    import datetime as _dt
+    import uuid
+
     from sqlalchemy import text as sa_text
-    import uuid, datetime as _dt
 
     me = await _require_user(db, authorization)
     if not me:
@@ -1335,6 +1343,7 @@ async def chat_stream(
     其他意图（拆解/查结果/记忆等）整段返回。前端逐字渲染。
     """
     import uuid as _uuid
+
     from sqlalchemy import text as sa_text
 
     async def gen():

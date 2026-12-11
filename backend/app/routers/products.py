@@ -2,10 +2,9 @@
 
 import json
 import logging
-
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import String, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession

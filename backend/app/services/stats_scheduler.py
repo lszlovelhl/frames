@@ -10,8 +10,8 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
-from app.db import SessionLocal
 from app import models as M
+from app.db import SessionLocal
 from app.services.stats_refresh import refresh_video_public
 
 logger = logging.getLogger(__name__)

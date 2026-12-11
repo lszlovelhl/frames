@@ -21,12 +21,12 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    Uuid as _SAUuid,
     UniqueConstraint,
     func,
-    text as _sa_text,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy import Uuid as _SAUuid
+from sqlalchemy import text as _sa_text
+from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
 

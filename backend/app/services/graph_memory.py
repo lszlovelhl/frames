@@ -11,7 +11,6 @@
 """
 
 import logging
-import re
 
 from sqlalchemy import text as sa_text
 

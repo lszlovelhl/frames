@@ -241,8 +241,8 @@ def _dedup_frames_by_similarity(frames: list[dict[str, Any]], similarity_thresho
         return frames
     
     try:
-        from PIL import Image
         import numpy as np
+        from PIL import Image
     except ImportError:
         logger.warning("Pillow未安装，跳过去重")
         return frames

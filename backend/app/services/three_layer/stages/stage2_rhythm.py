@@ -10,13 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as M
 from app.services.three_layer import emotion
-from app.services.three_layer.prompts import LAYER_ARRAY_KEYS
 from app.services.three_layer.stages.common import (
     Progress,
-    _clamp_intensity,
-    _fmt_energy,
-    _fmt_transcript,
-    _run_layer,
 )
 
 logger = logging.getLogger(__name__)

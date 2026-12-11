@@ -17,10 +17,13 @@ import asyncio
 import json
 import logging
 import subprocess
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any
 
-from app.media import audiofeat, downloader, ffbin, frames as frame_mod, platform as platform_mod
+from app.media import audiofeat, downloader, ffbin
+from app.media import frames as frame_mod
+from app.media import platform as platform_mod
 from app.media.transcribe import (
     ASR_PIPELINE_VERSION,
     proofread_segments,

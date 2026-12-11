@@ -1,10 +1,10 @@
 """AI 用量与计费可视化路由：累计/今日统计 + 最近调用流（实时监测数据源）。"""
 
-from datetime import datetime, time, timedelta, timezone
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import case, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as M
@@ -20,7 +20,7 @@ def _local_day_range_utc() -> tuple[datetime, datetime]:
     """返回今天（Asia/Shanghai）对应的 UTC [起, 止)。"""
     now_local = datetime.now(LOCAL_TZ)
     day_start_local = datetime.combine(now_local.date(), time.min, tzinfo=LOCAL_TZ)
-    start_utc = day_start_local.astimezone(timezone.utc)
+    start_utc = day_start_local.astimezone(UTC)
     end_utc = start_utc + timedelta(days=1)
     return start_utc, end_utc
 

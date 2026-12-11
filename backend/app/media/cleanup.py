@@ -26,7 +26,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as M
-
 from app.media import ffbin
 
 logger = logging.getLogger(__name__)

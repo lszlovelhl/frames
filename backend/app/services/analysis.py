@@ -23,7 +23,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as M
 from app.services.prompt_store import load_active_prompt  # noqa: F401  (pipeline 反向复用)
-from app.services.structure_roles import build_roles, summarize as summarize_roles
+from app.services.structure_roles import build_roles
+from app.services.structure_roles import summarize as summarize_roles
 from app.services.zh import has_traditional, simplify_obj
 
 logger = logging.getLogger(__name__)
@@ -292,8 +293,9 @@ async def run_two_layer_breakdown(
     - 旧：七层模型调用（L1→L2→L3→L4→L45→L5→L6），出错点多
     - 新：两次模型调用（L1 结构化 JSON + L2 Markdown 成稿）+ 一次 harness 后处理
     """
-    from app.services.two_layer.pipeline import run_pipeline
     from sqlalchemy import text as sql_text
+
+    from app.services.two_layer.pipeline import run_pipeline
 
     _vid = video.id
     _job_id = job.id

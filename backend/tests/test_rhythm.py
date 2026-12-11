@@ -4,15 +4,16 @@
 """
 from __future__ import annotations
 
+from fixtures.sample_data import DURATION_MS, SAMPLE_SEGMENTS, SAMPLE_SENTENCES
+
 from app.services.three_layer.rhythm import (
     COVERAGE_OK_RATIO,
     PACE_FAST,
     PACE_MID,
-    PACE_SLOW,
     PACE_SILENT,
+    PACE_SLOW,
     derive_rhythm,
 )
-from fixtures.sample_data import DURATION_MS, SAMPLE_SEGMENTS, SAMPLE_SENTENCES
 
 
 def test_good_sample_covers_all_sentences_and_usable():

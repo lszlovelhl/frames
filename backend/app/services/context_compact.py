@@ -9,7 +9,6 @@
 - 执行：后台异步任务（asyncio.create_task），不拖慢用户响应
 """
 
-import asyncio
 import logging
 
 from sqlalchemy import text as sa_text

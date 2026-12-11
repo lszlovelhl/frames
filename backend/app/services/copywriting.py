@@ -9,7 +9,6 @@
 模型：本地 qwen3.5（免费不出机）；全流程异步后台，不阻塞拆解队列。
 """
 
-import asyncio
 import logging
 import uuid
 

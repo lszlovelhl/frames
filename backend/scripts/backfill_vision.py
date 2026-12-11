@@ -4,6 +4,7 @@
 """
 import asyncio
 import sys
+from pathlib import Path
 
 from sqlalchemy import select
 
@@ -39,7 +40,6 @@ async def main() -> None:
             if p and not p.startswith("/"):
                 f["path"] = str(Path(raw.get("work_dir", "")) / p)
 
-        from pathlib import Path
 
         enriched = await describe_frames(frames)
         done_cnt = sum(1 for f in enriched if f.get("desc"))

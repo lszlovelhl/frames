@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Callable
-from uuid import uuid4
+from collections.abc import Callable
+from typing import Any
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -673,7 +673,7 @@ async def run_stage5_elements(
     await report("L6", 90, "三层链路 · L6 组合模板还原…")
     method_codes = [r.code for r in method_rows]
     l6_user = (
-        f"【L3 段落（seq/类型/标题/覆盖句区间/时长）】\n"
+        "【L3 段落（seq/类型/标题/覆盖句区间/时长）】\n"
         + json.dumps(
             [
                 {

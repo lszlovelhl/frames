@@ -6,7 +6,8 @@ from typing import Any
 
 import httpx
 
-from app.media.cookies import get_status as get_cookies_status, get_cookie_file_for
+from app.media.cookies import get_cookie_file_for
+from app.media.cookies import get_status as get_cookies_status
 from app.services.hotlist_playwright import fetch_bilibili_hotlist_playwright
 
 logger = logging.getLogger(__name__)
@@ -157,8 +158,9 @@ async def search_bilibili_videos(keyword: str, limit: int = 20) -> list[dict[str
 
 async def search_douyin_videos(keyword: str, limit: int = 20) -> list[dict[str, Any]]:
     """按关键词搜索抖音视频（用Playwright，需要登录态）"""
-    from app.media.cookies import get_cookie_file_for
     import os
+
+    from app.media.cookies import get_cookie_file_for
     
     cookie_file = get_cookie_file_for("douyin")
     if not cookie_file or not os.path.exists(cookie_file):
@@ -166,7 +168,7 @@ async def search_douyin_videos(keyword: str, limit: int = 20) -> list[dict[str, 
         return []
     
     # 读取cookie文件
-    with open(cookie_file, "r", encoding="utf-8") as f:
+    with open(cookie_file, encoding="utf-8") as f:
         cookies_text = f.read()
     
     try:
@@ -265,10 +267,12 @@ async def search_douyin_videos(keyword: str, limit: int = 20) -> list[dict[str, 
 
 async def save_hotlist_to_db(items: list[dict], db_session):
     """把热榜数据存入数据库"""
-    from sqlalchemy import select
-    from app.models import DailyHotlist
     import uuid
     from datetime import datetime
+
+    from sqlalchemy import select
+
+    from app.models import DailyHotlist
 
     today = date.today().isoformat()
     saved_count = 0

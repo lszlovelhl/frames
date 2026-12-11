@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,10 +19,10 @@ from app.services.three_layer.stages.common import (
     L3_SEGMENT_MAX,
     L3_SEGMENT_MIN,
     Progress,
-    _PipelineAbort,
     _clamp_intensity,
     _line_to_sentence,
     _next_sentence_after,
+    _PipelineAbort,
     _run_layer,
 )
 
@@ -84,7 +85,7 @@ async def run_stage3_structure(
         )
 
     l3_user = (
-        f"【L1 结论】\n"
+        "【L1 结论】\n"
         + json.dumps(
             {
                 k: data1.get(k)

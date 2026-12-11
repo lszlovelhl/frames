@@ -3,12 +3,12 @@
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import math
 import re
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,13 +24,12 @@ from app.services.three_layer.prompts import (
 )
 from app.services.three_layer.stages.common import (
     Progress,
-    _PipelineAbort,
     _clamp_intensity,
     _derive_turn_points,
-    _detect_annotation_cliches,
     _flag_asr_dubious,
     _fmt_transcript,
     _line_to_sentence,
+    _PipelineAbort,
     _run_layer,
     _understand_video_frames,
 )

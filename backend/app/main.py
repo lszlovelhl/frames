@@ -31,8 +31,8 @@ from app.routers import elements as elements_router
 from app.routers import export as export_router
 from app.routers import feishu_webhook as feishu_webhook_router
 from app.routers import platforms as platforms_router
-from app.routers import prompts as prompts_router
 from app.routers import products as products_router
+from app.routers import prompts as prompts_router
 from app.routers import providers as providers_router
 from app.routers import usage as usage_router
 from app.routers import videos as videos_router

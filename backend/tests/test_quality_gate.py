@@ -7,17 +7,18 @@ from __future__ import annotations
 
 import copy
 
-from app.services.three_layer.quality_gate import (
-    CRITICAL_KEYS,
-    PASS_SCORE,
-    WEIGHTS,
-    evaluate_quality_gate,
-)
 from fixtures.sample_data import (
     SAMPLE_CURVE_DEGENERATE,
     SAMPLE_CURVE_OK,
     SAMPLE_LIB_COUNTS_EMPTY,
     good_gate_payload,
+)
+
+from app.services.three_layer.quality_gate import (
+    CRITICAL_KEYS,
+    PASS_SCORE,
+    WEIGHTS,
+    evaluate_quality_gate,
 )
 
 

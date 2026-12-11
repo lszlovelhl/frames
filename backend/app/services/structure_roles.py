@@ -13,8 +13,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any
 
 ROLES: tuple[str, ...] = ("钩子", "铺垫", "推进", "转折", "高潮", "落点")
 

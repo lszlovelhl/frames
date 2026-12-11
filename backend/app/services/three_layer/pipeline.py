@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,10 +24,10 @@ from app.services.three_layer import validate
 from app.services.three_layer.raw import load_raw_context, persist_raw_layer
 from app.services.three_layer.stages import (
     Progress,
-    _PipelineAbort,
     _abort_cleanup,
     _fmt_transcript,
     _looks_lyric,
+    _PipelineAbort,
     purge_three_layer,
     run_stage1_anchor,
     run_stage2_rhythm,
@@ -451,8 +452,9 @@ async def _run_three_layer_main(
             rule_soft[key] = rule_soft.get(key, 0) + 1
 
     # ---------- 七维结构化推导（纯函数，零新增 LLM 调用，结果落 evidence JSON） ----------
-    from app.services.three_layer import completion, dimensions, quality_gate, rhythm
     from replay_guard import record as replay_record
+
+    from app.services.three_layer import completion, dimensions, quality_gate, rhythm
 
     seg_dicts = [
         {

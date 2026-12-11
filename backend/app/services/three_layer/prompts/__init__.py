@@ -5,7 +5,7 @@
 修改某个层级的提示词时，只需要改对应文件，不影响其他层级。
 """
 
-from .contract import THREE_LAYER_CONTRACT, LAYER_CODES, LAYER_LABELS, LAYER_ARRAY_KEYS
+from .contract import LAYER_ARRAY_KEYS, LAYER_CODES, LAYER_LABELS, THREE_LAYER_CONTRACT
 from .tl1 import _TL1
 from .tl2 import _TL2
 from .tl3 import _TL3

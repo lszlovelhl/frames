@@ -22,11 +22,6 @@ from app import models as M
 from app.db import SessionLocal, engine
 from app.media.resilience import classify_exception, reason_code
 from app.services import billing
-from app.services.job_watchdog import job_key
-from app.services.job_watchdog import mark_failed as mark_failed_direct
-from app.services.job_watchdog import run_guarded
-from app.services.job_watchdog import stall_reason, stall_seconds
-from app.services.media_prep import ensure_media, subtitle_for_breakdown
 from app.services.analysis import (
     build_media_brief,
     mark_done,
@@ -35,6 +30,9 @@ from app.services.analysis import (
     run_two_layer_breakdown,
     set_progress,
 )
+from app.services.job_watchdog import job_key, run_guarded, stall_reason, stall_seconds
+from app.services.job_watchdog import mark_failed as mark_failed_direct
+from app.services.media_prep import ensure_media, subtitle_for_breakdown
 from app.services.runtime_config import breakdown_alias
 
 logger = logging.getLogger(__name__)
@@ -407,6 +405,7 @@ async def _postprocess(db, job, video, result) -> None:
     # 1. script 向量化
     try:
         from sqlalchemy import text as sa_text
+
         from app.services.embedding import embed_texts, upsert_one
         row = (await db.execute(sa_text(
             "SELECT core_idea, summary FROM script_script WHERE id=:sid"
@@ -458,6 +457,7 @@ async def _postprocess(db, job, video, result) -> None:
     # 4. 主动推荐：往聊天记录里插一条 AI 消息
     try:
         import uuid
+
         from sqlalchemy import text as sa_text
         sess_row = await db.execute(sa_text(
             "SELECT id FROM chat_sessions WHERE platform='web' ORDER BY updated_at DESC LIMIT 1"
@@ -596,7 +596,7 @@ async def process(job_id: str) -> None:
                     _postprocess(db, job, video, result),
                     timeout=POSTPROCESS_TIMEOUT_SEC,
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.warning(
                     "后处理超时（>%ss），跳过向量化/通知/推荐：job=%s",
                     POSTPROCESS_TIMEOUT_SEC, job_id,

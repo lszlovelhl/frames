@@ -1,0 +1,19 @@
+# 覆盖率基线（2026-12-11 引入）
+# 现状：全量 368 用例，覆盖率 30%。不要一次定 80%，先把「不许下降」这条立住。
+# 用法：.venv/bin/python -m pytest --cov=app --cov-report=term-missing
+[run]
+source = app
+omit =
+    app/main.py
+    */__pycache__/*
+branch = False
+
+[report]
+# 当前实测 30%，留 1 个点缓冲；每补一批测试就把这个数往上抬
+fail_under = 29
+show_missing = True
+skip_covered = True
+exclude_lines =
+    pragma: no cover
+    if TYPE_CHECKING:
+    raise NotImplementedError
