@@ -264,12 +264,15 @@ async def run_three_layer_breakdown(
         # 兜底：独立 SQL 直标 failed，杜绝 job 永久卡 running（前端轮询会一直挂着）
         try:
             async with db.bind.connect() as conn:
+                # Uuid 列落库是 32 位无横线 hex，text() 不做类型转换：传 str(uuid) 带横线
+                # 永远匹配不上，且不报错 —— 兜底会静默失效，job 照旧卡 running。
+                job_id_hex = job.id.hex if hasattr(job.id, "hex") else str(job.id)
                 await conn.execute(
                     text(
                         "UPDATE breakdown_jobs SET status='failed', stage='failed', pct=100, "
                         "failed_reason=:r, updated_at=CURRENT_TIMESTAMP WHERE id=:i"
                     ),
-                    {"r": "拆解证据写入失败（详见日志）", "i": str(job.id)},
+                    {"r": "拆解证据写入失败（详见日志）", "i": job_id_hex},
                 )
                 await conn.commit()
         except Exception:  # noqa: BLE001
@@ -368,7 +371,11 @@ async def run_two_layer_breakdown(
                 break
 
         # 1. 创建 script_script 记录（先删旧的，因为 video_id 有 UNIQUE 约束）
-        await db.execute(sql_text("DELETE FROM script_script WHERE video_id = :vid"), {"vid": str(video.id)})
+        # 同上：裸 SQL 必须传无横线 hex，否则 DELETE 一行都删不掉且不报错。
+        video_id_hex = video.id.hex if hasattr(video.id, "hex") else str(video.id)
+        await db.execute(
+            sql_text("DELETE FROM script_script WHERE video_id = :vid"), {"vid": video_id_hex}
+        )
         
         script = M.ScriptScript(
             video_id=str(video.id),
