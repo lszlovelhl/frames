@@ -29,6 +29,58 @@ from app.services.three_layer.stages.common import (
 logger = logging.getLogger(__name__)
 
 
+
+def _order_and_retime_segments(seg_rows: list[Any], sentences: list[dict[str, Any]]) -> int:
+    """按口播行号排序 + 用口播句重算段时间；返回被重算的段数（只改内存对象，纯函数）。
+
+    为什么不能只按 start_ms 排：真机复现该片 10 句 ASR 被切成 6 段时模型给出的时间轴
+    互相 overlap（干货段 0~165.9s 覆盖全片），纯按时间排会把「钩子→干货→冲突→转折→高潮」
+    打乱成「钩子→钩子→干货→冲突…」。行号是 ground truth，行号相同（纯画面段）再退回 start_ms。
+
+    为什么段时间要以口播行为准：稀疏转写上模型常给出自相矛盾的段（段4 start_ms=0 却排在
+    段5 之后）。有口播句覆盖的段落用首句 start_ms / 末句 end_ms 重算，保证时间轴随 seq 单调；
+    纯画面段（无句子覆盖）保留模型值。
+    """
+    seg_rows.sort(
+        key=lambda r: (
+            int(r.start_sentence_seq or 0),
+            int(r.start_ms or 0),
+        )
+    )
+
+    sent_by_seq = {int(s.get("seq") or 0): s for s in sentences}
+    retimed = 0
+    for row in seg_rows:
+        lo = int(row.start_sentence_seq or 0)
+        hi = int(row.end_sentence_seq or 0)
+        members = [sent_by_seq[q] for q in range(lo, hi + 1) if q in sent_by_seq]
+        if not members:
+            continue
+        start = min(int(m.get("start_ms") or 0) for m in members)
+        end = max(int(m.get("end_ms") or 0) for m in members)
+        if end <= start:
+            continue
+        if (row.start_ms, row.end_ms) != (start, end):
+            row.start_ms, row.end_ms = start, end
+            retimed += 1
+    return retimed
+
+
+async def _renumber_two_phase(db: AsyncSession, seg_rows: list[Any]) -> None:
+    """两段式重编号 seq，避免 (script_id, seq) 唯一约束瞬时冲突。
+
+    ORM 是逐条 UPDATE 的：直接把 seq 1..N 写回去，中途必然出现「目标值已被另一条占着」
+    的瞬时重复，真机复现过 L3 patch 补段后整条流水线 IntegrityError 崩。
+    先统一挪到负值区（不可能与正序值冲突）flush 一次，再写正序 flush 一次。
+    """
+    for i, row in enumerate(seg_rows, start=1):
+        row.seq = -(i + 1000)
+    await db.flush()
+    for i, row in enumerate(seg_rows, start=1):
+        row.seq = i
+    await db.flush()
+
+
 async def run_stage3_structure(
     db: AsyncSession,
     video: M.Video,
@@ -613,14 +665,7 @@ async def run_stage3_structure(
                 _mult = 0.85 + (0.15 * _i / max(_n - 1, 1))
                 _s.emotion_peak = round(min(_base * _mult, 10.0), 1)
 
-    # 重排 seq 必须两段式：ORM 逐条 UPDATE，中途会出现 (script_id, seq) 瞬时重复，
-    # 直接撞 UNIQUE 约束（真机复现：L3 patch 补段后整条流水线 IntegrityError 崩）。
-    for i, s in enumerate(seg_rows, start=1):
-        s.seq = -(i + 1000)
-    await db.flush()
-    for i, s in enumerate(seg_rows, start=1):
-        s.seq = i
-    await db.flush()
+    await _renumber_two_phase(db, seg_rows)
     counts["script_segment"] = len(seg_rows)
     await db.commit()
 
@@ -629,48 +674,11 @@ async def run_stage3_structure(
     if len(seg_rows) < L3_SEGMENT_MIN:
         warnings.append(f"L3 落库段数 {len(seg_rows)} 低于契约下限 {L3_SEGMENT_MIN}")
 
-    # 防御：排序后重新编号 seq，彻底避免 LLM 返回重复 seq 导致 UNIQUE 冲突。
-    # 排序键必须用 start_sentence_seq（口播行号，ground truth），不能只用 start_ms：
-    # 真机复现该片 10 句 ASR 被切成 6 段时模型给出的时间轴互相overlap
-    # （干货段 0~165.9s 覆盖全片），纯按 start_ms 排会把「钩子→干货→冲突→转折→高潮」
-    # 打乱成「钩子→钩子→干货→冲突…」。行号相同（纯画面段）再退回 start_ms。
-    # 排序后同样必须两段式重编号：先写负值 flush，再写正序 flush，否则内存 seq 与库不一致，
-    # 后续 flush 时 (script_id, seq) 瞬时重复会撞 UNIQUE（真机复现）。
-    seg_rows.sort(
-        key=lambda r: (
-            int(r.start_sentence_seq or 0),
-            int(r.start_ms or 0),
-        )
-    )
-
-    # 时间段同样以口播行为准：模型给的 start_ms/end_ms 在稀疏转写上会自相矛盾
-    # （真机复现：段4 start_ms=0 却排在段5 之后）。有口播句覆盖的段落，
-    # 用首句 start_ms / 末句 end_ms 重算，保证时间轴随 seq 单调；
-    # 纯画面段（无句子覆盖）保留模型值。
-    _sent_by_seq = {int(s.get("seq") or 0): s for s in sentences}
-    _retimed = 0
-    for _row in seg_rows:
-        _lo = int(_row.start_sentence_seq or 0)
-        _hi = int(_row.end_sentence_seq or 0)
-        _members = [_sent_by_seq[q] for q in range(_lo, _hi + 1) if q in _sent_by_seq]
-        if not _members:
-            continue
-        _st = min(int(m.get("start_ms") or 0) for m in _members)
-        _en = max(int(m.get("end_ms") or 0) for m in _members)
-        if _en <= _st:
-            continue
-        if (_row.start_ms, _row.end_ms) != (_st, _en):
-            _row.start_ms, _row.end_ms = _st, _en
-            _retimed += 1
-    if _retimed:
-        warnings.append(f"L3 时间段按口播句重算 {_retimed} 段（模型时间轴与行号不一致）")
-
-    for _i, _row in enumerate(seg_rows, start=1):
-        _row.seq = -(_i + 1000)
-    await db.flush()
-    for _i, _row in enumerate(seg_rows, start=1):
-        _row.seq = _i
-    await db.flush()
+    # 防御：排序 + 段时间重算 + 再编号（细节见 _order_and_retime_segments docstring）
+    retimed = _order_and_retime_segments(seg_rows, sentences)
+    if retimed:
+        warnings.append(f"L3 时间段按口播句重算 {retimed} 段（模型时间轴与行号不一致）")
+    await _renumber_two_phase(db, seg_rows)
     await db.commit()
 
     def segment_of_line(seq: int) -> M.ScriptSegment | None:
