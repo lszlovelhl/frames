@@ -337,21 +337,27 @@ async def _handle_get_result(db, video_id) -> str:
         return "告诉我你想查哪个视频，发链接或者视频ID。"
 
     try:
+        # 入参既可能是 job id，也可能（更常见）是 video id / 抖音 32 位 hex，
+        # 而 SQLite 里 Uuid 列存的是不带横线的 32 位字符：统一按「去横线」比对，
+        # 否则用户发视频链接来查结果永远只会得到「没找到」。
+        key = str(video_id).replace("-", "").strip()
         row = (await db.execute(text(
-            "SELECT status, pct, message, script_id FROM breakdown_jobs WHERE id=:jid"
-        ), {"jid": video_id})).fetchone()
+            "SELECT status, pct, message, script_id FROM breakdown_jobs "
+            "WHERE REPLACE(id,'-','')=:jid OR REPLACE(video_id,'-','')=:jid "
+            "ORDER BY created_at DESC LIMIT 1"
+        ), {"jid": key})).fetchone()
         if not row:
             return "没找到这个拆解任务，确认一下 ID 对不对？"
 
         status, pct, msg, sid = row
         if status == "done":
             try:
-                sid_str = sid.hex if hasattr(sid, 'hex') else str(sid)
+                sid_str = (sid.hex if hasattr(sid, "hex") else str(sid)).replace("-", "")
                 script_row = (await db.execute(sa_text(
-                    "SELECT quality_score, core_idea FROM script_script WHERE id=:sid"
+                    "SELECT quality_score, core_idea FROM script_script WHERE REPLACE(id,'-','')=:sid"
                 ), {"sid": sid_str})).fetchone()
                 segments_row = (await db.execute(sa_text(
-                    "SELECT count(*) FROM script_segments WHERE script_id=:sid"
+                    "SELECT count(*) FROM script_segment WHERE REPLACE(script_id,'-','')=:sid"
                 ), {"sid": sid_str})).fetchone()
                 q = script_row[0] if script_row else 0
                 ci = script_row[1] if script_row else ""
@@ -359,8 +365,8 @@ async def _handle_get_result(db, video_id) -> str:
 
                 # 查前 3 个段落的概要
                 seg_rows = (await db.execute(sa_text(
-                    "SELECT start_ms, summary FROM script_segments "
-                    "WHERE script_id=:sid ORDER BY start_ms LIMIT 3"
+                    "SELECT start_ms, summary FROM script_segment "
+                    "WHERE REPLACE(script_id,'-','')=:sid ORDER BY start_ms LIMIT 3"
                 ), {"sid": sid_str})).fetchall()
 
                 seg_lines = []
@@ -373,7 +379,7 @@ async def _handle_get_result(db, video_id) -> str:
                 # 按 last_job_id 反查最近一次的会话，取不到就当无偏好。原写法用了未定义的
                 # session_id，查结果走到这一步必然 NameError）
                 prefs_row = (await db.execute(sa_text(
-                    "SELECT preferences FROM chat_sessions WHERE last_job_id=:jid "
+                    "SELECT preferences FROM chat_sessions WHERE REPLACE(last_job_id,'-','')=:jid "
                     "ORDER BY updated_at DESC LIMIT 1"
                 ), {"jid": video_id})).fetchone()
                 prefs = prefs_row[0] if prefs_row else ""
@@ -409,7 +415,7 @@ async def _handle_get_result(db, video_id) -> str:
                 sr_text = ""
                 try:
                     sr = (await db.execute(sa_text(
-                        "SELECT self_review FROM script_script WHERE id=:sid"
+                        "SELECT self_review FROM script_script WHERE REPLACE(id,'-','')=:sid"
                     ), {"sid": sid_str})).fetchone()
                     if sr and sr[0]:
                         import json as _json
@@ -432,6 +438,7 @@ async def _handle_get_result(db, video_id) -> str:
                     f"✅ 拆解完成！\n"
                     f"📊 质量分：{q} · 段落数：{seg_count}\n"
                     f"🎯 核心想法：{ci[:40]}...\n"
+                    f"\n📑 段落概要（前 3 段）：\n{seg_text}\n"
                     f"{highlight}"
                     f"{insight_text}"
                     f"{sr_text}"

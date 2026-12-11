@@ -98,6 +98,9 @@ class ChatSession(TimestampMixin, Base):
     platform: Mapped[str] = mapped_column(String(32), default="web")
     last_video_id: Mapped[str | None] = mapped_column(String(64), nullable=True)  # 上下文：最近操作的视频
     last_job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)  # 上下文：最近触发的拆解任务
+    # 用户口述的「想重点分析什么」。历史上只在 chat.py 里裸 SQL 读写，模型漏了这一列，
+    # 导致写入被 except 吞掉、读取报 no such column，整条偏好链路一直是死的。
+    preferences: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class ChatMessage(TimestampMixin, Base):

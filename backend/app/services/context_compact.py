@@ -35,6 +35,9 @@ async def ensure_summary_schema() -> None:
             await conn.execute(sa_text("ALTER TABLE chat_sessions ADD COLUMN summary TEXT DEFAULT ''"))
         if "summarized_cnt" not in cols:
             await conn.execute(sa_text("ALTER TABLE chat_sessions ADD COLUMN summarized_cnt INTEGER DEFAULT 0"))
+        # preferences：chat.py 一直在裸 SQL 读写这一列，但模型和历史库里都没有 → 整条链路静默失效
+        if "preferences" not in cols:
+            await conn.execute(sa_text("ALTER TABLE chat_sessions ADD COLUMN preferences TEXT"))
         await conn.commit()
 
 
