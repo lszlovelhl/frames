@@ -147,6 +147,65 @@ async def _log_usage(
             )
 
 
+_NEG_BALANCE_REFRESH_AT = 0.0
+_NEG_BALANCE_REFRESH_INTERVAL_SEC = 120.0
+_NEG_BALANCE_STALE_SEC = 600
+
+
+async def _refresh_negative_balances() -> None:
+    """解析前先把「负余额且久未校验」的服务商重新查一次。
+
+    真实事故（2026-12-11）：充值后 ``ai_providers.deepseek.balance_cny`` 仍是充值前的
+    ``-0.12``，``resolve_alias`` 的余额守卫直接跳过 DeepSeek、静默降级到免费档，
+    表现为「充了钱却一直跑智谱免费模型、慢得像卡死」。根因是余额只有在**解析到该服务商之后**
+    才会被刷新，而守卫在解析阶段就把它跳过了，形成死循环。
+
+    这里把顺序掰正：只挑 balance<=0 且超过 10 分钟未校验的行，用独立短事务刷新
+    （见 ``refresh_balance_standalone`` 为什么不能在读事务里做），失败静默。
+    全局 120s 节流，避免每次 LLM 调用都打一遍余额接口。
+    """
+    global _NEG_BALANCE_REFRESH_AT
+    import time as _time
+
+    now = _time.monotonic()
+    if now - _NEG_BALANCE_REFRESH_AT < _NEG_BALANCE_REFRESH_INTERVAL_SEC:
+        return
+    _NEG_BALANCE_REFRESH_AT = now
+
+    try:
+        from datetime import datetime, timezone
+
+        from sqlalchemy import select
+
+        from app import models as M
+        from app.db import SessionLocal
+        from app.services.ai_provider import refresh_balance_standalone
+
+        async with SessionLocal() as s:
+            rows = (
+                await s.execute(
+                    select(M.AiProvider.key, M.AiProvider.balance_cny, M.AiProvider.balance_checked_at)
+                    .where(M.AiProvider.enabled == 1)
+                    .where(M.AiProvider.balance_cny.is_not(None))
+                    .where(M.AiProvider.balance_cny <= 0)
+                )
+            ).all()
+
+        for key, _bal, checked in rows:
+            if checked is not None and checked.tzinfo is None:
+                checked = checked.replace(tzinfo=timezone.utc)
+            stale = checked is None or (
+                datetime.now(timezone.utc) - checked
+            ).total_seconds() > _NEG_BALANCE_STALE_SEC
+            if not stale:
+                continue
+            got = await refresh_balance_standalone(key)
+            if got is not None and got > 0:
+                logger.info("服务商 %s 余额已由负转正（%.2f），本次解析不再跳过", key, got)
+    except Exception:  # noqa: BLE001 余额自愈失败不能影响主流程
+        logger.debug("负余额自愈刷新失败", exc_info=True)
+
+
 async def _resolve_target(
     model: str,
     prefer_provider: str | None,
@@ -158,6 +217,10 @@ async def _resolve_target(
     """
     from app.db import SessionLocal
     from app.services.ai_provider import resolve_alias
+
+    if not prefer_provider:
+        # 余额守卫会跳过 balance<=0 的服务商，充值后若不先刷新就永远解析不到它。
+        await _refresh_negative_balances()
 
     async with SessionLocal() as session:
         hit = await resolve_alias(session, model, prefer_provider=prefer_provider)
