@@ -628,10 +628,19 @@ async def run_stage3_structure(
     if len(seg_rows) < L3_SEGMENT_MIN:
         warnings.append(f"L3 落库段数 {len(seg_rows)} 低于契约下限 {L3_SEGMENT_MIN}")
 
-    # 防御：按 start_ms 排序后重新编号 seq，彻底避免 LLM 返回重复 seq 导致 UNIQUE 冲突。
+    # 防御：排序后重新编号 seq，彻底避免 LLM 返回重复 seq 导致 UNIQUE 冲突。
+    # 排序键必须用 start_sentence_seq（口播行号，ground truth），不能只用 start_ms：
+    # 真机复现该片 10 句 ASR 被切成 6 段时模型给出的时间轴互相overlap
+    # （干货段 0~165.9s 覆盖全片），纯按 start_ms 排会把「钩子→干货→冲突→转折→高潮」
+    # 打乱成「钩子→钩子→干货→冲突…」。行号相同（纯画面段）再退回 start_ms。
     # 排序后同样必须两段式重编号：先写负值 flush，再写正序 flush，否则内存 seq 与库不一致，
     # 后续 flush 时 (script_id, seq) 瞬时重复会撞 UNIQUE（真机复现）。
-    seg_rows.sort(key=lambda r: r.start_ms)
+    seg_rows.sort(
+        key=lambda r: (
+            int(r.start_sentence_seq or 0),
+            int(r.start_ms or 0),
+        )
+    )
     for _i, _row in enumerate(seg_rows, start=1):
         _row.seq = -(_i + 1000)
     await db.flush()
