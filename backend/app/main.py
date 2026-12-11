@@ -191,6 +191,7 @@ app.include_router(collection_router.router)
 app.include_router(export_router.router)
 
 # 本地媒体静态服务：/media/<work_dir>/...
+# 目录在 app.core.config 里就已建好（StaticFiles 遇到缺失目录会抛 RuntimeError）
 app.mount("/media", StaticFiles(directory=str(MEDIA_DIR)), name="media")
 
 logger = logging.getLogger("app.main")
