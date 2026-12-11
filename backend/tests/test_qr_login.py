@@ -1,0 +1,787 @@
+"""扫码登录服务的分支测试。
+
+Playwright 不装（C 依赖 + 浏览器二进制），httpx 不真发请求，
+全部用假对象替换。锁的是「扫了没反应」这一类：状态机怎么流转、
+什么情况下才写 cookie、失败时资源有没有关掉。
+"""
+import base64
+import sys
+import types
+
+import pytest
+
+from app.services import qr_login
+
+# ---------------- 假对象 ----------------
+
+
+class FakeEl:
+    def __init__(self, w=None, h=None, text="", attrs=None, shot=b"IMG"):
+        self._box = None if w is None else {"width": w, "height": h}
+        self._text = text
+        self._attrs = attrs or {}
+        self.shot_bytes = shot
+        self.shots = 0
+        self.clicks = 0
+        self.filled = None
+
+    async def bounding_box(self):
+        return self._box
+
+    async def screenshot(self):
+        self.shots += 1
+        return self.shot_bytes
+
+    async def click(self):
+        self.clicks += 1
+
+    async def inner_text(self):
+        return self._text
+
+    async def get_attribute(self, name):
+        return self._attrs.get(name)
+
+    async def fill(self, value):
+        self.filled = value
+
+
+class FakePage:
+    def __init__(self, imgs=None, canvases=None, inputs=None, buttons=None,
+                 divs=None, login_btn=None, shot=b"PAGE", query_exc=None):
+        self.imgs = imgs or []
+        self.canvases = canvases or []
+        self.inputs = inputs or []
+        self.buttons = buttons or []
+        self.divs = divs or []
+        self.login_btn = login_btn
+        self.shot = shot
+        self.query_exc = query_exc
+        self.gotos = []
+        self.page_shots = 0
+
+    async def goto(self, url, **kw):
+        self.gotos.append((url, kw))
+
+    async def query_selector_all(self, sel):
+        if self.query_exc:
+            raise self.query_exc
+        return {
+            "img": self.imgs,
+            "canvas": self.canvases,
+            "input": self.inputs,
+            "button": self.buttons,
+            "div, span, button": self.divs,
+        }.get(sel, [])
+
+    async def query_selector(self, sel):
+        return self.login_btn
+
+    async def screenshot(self):
+        self.page_shots += 1
+        return self.shot
+
+
+class FakeContext:
+    def __init__(self, page, cookies=None):
+        self.page = page
+        self._cookies = cookies or []
+        self.init_scripts = []
+
+    async def add_init_script(self, script):
+        self.init_scripts.append(script)
+
+    async def new_page(self):
+        return self.page
+
+    async def cookies(self):
+        return self._cookies
+
+
+class FakeBrowser:
+    def __init__(self, context, close_exc=None):
+        self.context = context
+        self.closed = 0
+        self.close_exc = close_exc
+        self.launch_kw = None
+
+    async def new_context(self, **kw):
+        self.context.new_context_kw = kw
+        return self.context
+
+    async def close(self):
+        self.closed += 1
+        if self.close_exc:
+            raise self.close_exc
+
+
+class FakePlaywright:
+    def __init__(self, browser, launch_exc=None):
+        self.browser = browser
+        self.launch_exc = launch_exc
+        self.stopped = 0
+        self.chromium = types.SimpleNamespace(launch=self._launch)
+
+    async def _launch(self, **kw):
+        if self.launch_exc:
+            raise self.launch_exc
+        if self.browser:
+            self.browser.launch_kw = kw
+        return self.browser
+
+    async def stop(self):
+        self.stopped += 1
+
+
+def install_playwright(monkeypatch, pw):
+    """把假的 playwright 模块塞进 sys.modules（函数内部是延迟 import）。"""
+    api = types.ModuleType("playwright.async_api")
+    api.async_playwright = lambda: _Starter(pw)
+    pkg = types.ModuleType("playwright")
+    pkg.async_api = api
+    monkeypatch.setitem(sys.modules, "playwright", pkg)
+    monkeypatch.setitem(sys.modules, "playwright.async_api", api)
+
+
+class _Starter:
+    def __init__(self, pw):
+        self.pw = pw
+
+    async def start(self):
+        return self.pw
+
+
+class FakeAsync:
+    """替换 qr_login 模块里的 asyncio：sleep 不真等，create_task 只记录。"""
+
+    def __init__(self):
+        self.tasks = []
+
+    async def sleep(self, *_a, **_k):
+        return None
+
+    def create_task(self, coro):
+        self.tasks.append(coro)
+        return types.SimpleNamespace(cancel=lambda: None)
+
+    def close(self):
+        for t in self.tasks:
+            t.close()
+
+
+def install_async(monkeypatch):
+    fake = FakeAsync()
+    monkeypatch.setattr(qr_login, "asyncio", fake)
+    return fake
+
+
+class FakeResponse:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def json(self):
+        return self.payload
+
+
+def install_httpx(monkeypatch, payload=None, exc=None):
+    """替换 httpx 模块，记录请求 URL。"""
+    mod = types.ModuleType("httpx")
+    mod.urls = []
+    mod.kwargs = []
+
+    class Client:
+        def __init__(self, **kw):
+            mod.kwargs.append(kw)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url):
+            mod.urls.append(url)
+            if exc:
+                raise exc
+            return FakeResponse(payload)
+
+    mod.AsyncClient = Client
+    monkeypatch.setitem(sys.modules, "httpx", mod)
+    return mod
+
+
+@pytest.fixture(autouse=True)
+def clean_sessions():
+    qr_login._active_sessions.clear()
+    yield
+    qr_login._active_sessions.clear()
+
+
+def make_session(status="waiting", page=None, browser=None, pw=None,
+                 context=None, platform="bilibili"):
+    session = {
+        "platform": platform,
+        "status": status,
+        "qr_image": None,
+        "page": page,
+        "browser": browser,
+        "context": context,
+        "pw": pw,
+    }
+    return session
+
+
+def data_url(raw: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(raw).decode()
+
+
+# ---------------- _cookies_to_netscape ----------------
+
+
+def test_cookies_to_netscape_format():
+    text = qr_login._cookies_to_netscape([
+        {"domain": ".bilibili.com", "path": "/", "secure": True,
+         "expires": 1700000000.7, "name": "SESSDATA", "value": "abc"},
+    ])
+    lines = text.split("\n")
+    assert lines[0] == "# Netscape HTTP Cookie File"
+    assert lines[1] == ".bilibili.com\tTRUE\t/\tTRUE\t1700000000\tSESSDATA\tabc"
+
+
+def test_cookies_to_netscape_defaults():
+    text = qr_login._cookies_to_netscape([{}])
+    fields = text.split("\n")[1].split("\t")
+    # 空 domain 不补点 → 不包含子域；无 path 默认 /；无 expires 写 0
+    assert fields == ["", "FALSE", "/", "FALSE", "0", "", ""]
+
+
+def test_cookies_to_netscape_session_cookie_expires_zero():
+    text = qr_login._cookies_to_netscape([{"domain": "a.b", "expires": 0}])
+    assert text.split("\n")[1].split("\t")[4] == "0"
+
+
+# ---------------- status / 参数校验 ----------------
+
+
+def test_get_status_unknown_session():
+    assert qr_login.get_qr_login_status("nope") == {"status": "not_found"}
+
+
+def test_get_status_known_session():
+    qr_login._active_sessions["s1"] = make_session(status="scanning")
+    qr_login._active_sessions["s1"]["qr_image"] = "data:x"
+    out = qr_login.get_qr_login_status("s1")
+    assert out == {
+        "session_id": "s1",
+        "status": "scanning",
+        "platform": "bilibili",
+        "qr_image": "data:x",
+    }
+
+
+async def test_start_unsupported_platform():
+    with pytest.raises(ValueError, match="不支持平台"):
+        await qr_login.start_qr_login("kuaishou")
+
+
+# ---------------- start_qr_login ----------------
+
+
+async def test_start_bilibili_picks_best_square_img(monkeypatch):
+    small = FakeEl(60, 60, shot=b"SMALL")       # 太小，跳过
+    no_box = FakeEl(shot=b"NOBOX")              # 没有 box，跳过
+    wide = FakeEl(400, 200, shot=b"WIDE")       # 不是正方形，跳过
+    good = FakeEl(200, 200, shot=b"QR")
+    worse = FakeEl(320, 300, shot=b"WORSE")     # 正方形但离 200 更远
+
+    page = FakePage(imgs=[small, no_box, wide, worse, good])
+    browser = FakeBrowser(FakeContext(page))
+    pw = FakePlaywright(browser)
+    install_playwright(monkeypatch, pw)
+    fake_async = install_async(monkeypatch)
+
+    out = await qr_login.start_qr_login("bilibili")
+    fake_async.close()
+
+    assert out["status"] == "waiting"
+    assert out["qr_image"] == data_url(b"QR")
+    assert good.shots == 1 and worse.shots == 0 and wide.shots == 0
+    assert page.page_shots == 0
+
+    session = qr_login._active_sessions[out["session_id"]]
+    assert session["page"] is page
+    assert session["pw"] is pw
+    # 反自动化：关 webdriver 标志 + 指定 chrome channel
+    assert "webdriver" in session["context"].init_scripts[0]
+    assert browser.launch_kw["channel"] == "chrome"
+    assert browser.launch_kw["headless"] is True
+    assert session["context"].new_context_kw["viewport"] == {"width": 1280, "height": 800}
+    assert page.gotos[0][0] == "https://passport.bilibili.com/login"
+    assert page.gotos[0][1]["wait_until"] == "domcontentloaded"
+    assert len(fake_async.tasks) == 1
+
+
+async def test_start_bilibili_falls_back_to_canvas(monkeypatch):
+    tiny_canvas = FakeEl(50, 50, shot=b"TINY")
+    ok_canvas = FakeEl(160, 160, shot=b"CANVAS")
+    page = FakePage(imgs=[], canvases=[tiny_canvas, ok_canvas])
+    install_playwright(monkeypatch, FakePlaywright(FakeBrowser(FakeContext(page))))
+    fake_async = install_async(monkeypatch)
+
+    out = await qr_login.start_qr_login("bilibili")
+    fake_async.close()
+
+    assert out["qr_image"] == data_url(b"CANVAS")
+    assert tiny_canvas.shots == 0
+    assert page.page_shots == 0
+
+
+async def test_start_bilibili_falls_back_to_page_screenshot(monkeypatch):
+    page = FakePage(imgs=[], canvases=[], shot=b"FULLPAGE")
+    install_playwright(monkeypatch, FakePlaywright(FakeBrowser(FakeContext(page))))
+    fake_async = install_async(monkeypatch)
+
+    out = await qr_login.start_qr_login("bilibili")
+    fake_async.close()
+
+    assert out["qr_image"] == data_url(b"FULLPAGE")
+    assert page.page_shots == 1
+
+
+async def test_start_douyin_clicks_login_then_finds_qr(monkeypatch):
+    btn = FakeEl(text="登录")
+    qr = FakeEl(180, 180, shot=b"DYQR")
+    page = FakePage(imgs=[qr], login_btn=btn)
+    install_playwright(monkeypatch, FakePlaywright(FakeBrowser(FakeContext(page))))
+    fake_async = install_async(monkeypatch)
+
+    out = await qr_login.start_qr_login("douyin")
+    fake_async.close()
+
+    assert btn.clicks == 1
+    assert out["qr_image"] == data_url(b"DYQR")
+    assert page.gotos[0][0] == "https://www.douyin.com/"
+
+
+async def test_start_douyin_canvas_fallback(monkeypatch):
+    canvas = FakeEl(180, 180, shot=b"DYCANVAS")
+    page = FakePage(imgs=[FakeEl(40, 40, shot=b"X")], canvases=[canvas])
+    install_playwright(monkeypatch, FakePlaywright(FakeBrowser(FakeContext(page))))
+    fake_async = install_async(monkeypatch)
+
+    out = await qr_login.start_qr_login("douyin")
+    fake_async.close()
+
+    assert out["qr_image"] == data_url(b"DYCANVAS")
+
+
+async def test_start_douyin_page_fallback(monkeypatch):
+    page = FakePage(imgs=[], canvases=[], shot=b"DYFULL")
+    install_playwright(monkeypatch, FakePlaywright(FakeBrowser(FakeContext(page))))
+    fake_async = install_async(monkeypatch)
+
+    out = await qr_login.start_qr_login("douyin")
+    fake_async.close()
+
+    assert out["qr_image"] == data_url(b"DYFULL")
+
+
+async def test_start_douyin_popup_exception_still_returns_screenshot(monkeypatch):
+    page = FakePage(query_exc=RuntimeError("弹窗炸了"), shot=b"FALLBACK")
+    install_playwright(monkeypatch, FakePlaywright(FakeBrowser(FakeContext(page))))
+    fake_async = install_async(monkeypatch)
+
+    out = await qr_login.start_qr_login("douyin")
+    fake_async.close()
+
+    assert out["qr_image"] == data_url(b"FALLBACK")
+
+
+async def test_start_launch_failure_propagates(monkeypatch):
+    pw = FakePlaywright(None, launch_exc=RuntimeError("没有 chrome"))
+    install_playwright(monkeypatch, pw)
+    fake_async = install_async(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="没有 chrome"):
+        await qr_login.start_qr_login("bilibili")
+    fake_async.close()
+    assert pw.stopped == 0  # 没启动成功就不该 stop
+
+
+# ---------------- _check_login_status ----------------
+
+
+async def test_check_status_missing_session_returns():
+    install_async_for = FakeAsync()
+    qr_login.asyncio = install_async_for
+    try:
+        assert await qr_login._check_login_status("ghost") is None
+    finally:
+        import asyncio as real_asyncio
+        qr_login.asyncio = real_asyncio
+
+
+async def test_check_bilibili_success_saves_cookies(monkeypatch):
+    page = FakePage(imgs=[FakeEl(200, 200, shot=b"NEW")])
+    context = FakeContext(page, cookies=[
+        {"name": "SESSDATA", "value": "v1", "domain": ".bilibili.com"},
+    ])
+    browser = FakeBrowser(context)
+    pw = FakePlaywright(browser)
+    session = make_session(page=page, browser=browser, pw=pw, context=context)
+    qr_login._active_sessions["s1"] = session
+
+    install_async(monkeypatch)
+    httpx_mod = install_httpx(monkeypatch, payload={"code": 0, "data": {"isLogin": True}})
+    saved = {}
+    monkeypatch.setattr(qr_login.cookie_store, "save_cookies",
+                        lambda platform, text: saved.update(platform=platform, text=text))
+
+    await qr_login._check_login_status("s1")
+
+    assert session["status"] == "success"
+    assert saved["platform"] == "bilibili"
+    assert "SESSDATA\tv1" in saved["text"].replace("v1", "v1")  # 落盘内容含 cookie
+    assert httpx_mod.urls == ["https://api.bilibili.com/x/web-interface/nav"]
+    assert browser.closed == 1 and pw.stopped == 1
+    assert session["qr_image"] == data_url(b"NEW")
+
+
+async def test_check_bilibili_cookie_but_not_login_expires(monkeypatch):
+    page = FakePage(imgs=[FakeEl(200, 200, shot=b"NEW")])
+    context = FakeContext(page, cookies=[{"name": "SESSDATA", "value": "v1"}])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context)
+    qr_login._active_sessions["s1"] = session
+
+    install_async(monkeypatch)
+    install_httpx(monkeypatch, payload={"code": 0, "data": {"isLogin": False}})
+    monkeypatch.setattr(qr_login.cookie_store, "save_cookies",
+                        lambda *a, **k: pytest.fail("不该写 cookie"))
+
+    await qr_login._check_login_status("s1")
+
+    assert session["status"] == "expired"
+
+
+async def test_check_bilibili_no_sessdata_skips_nav(monkeypatch):
+    page = FakePage()
+    context = FakeContext(page, cookies=[{"name": "buvid3", "value": "x"}])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context)
+    qr_login._active_sessions["s1"] = session
+
+    install_async(monkeypatch)
+    httpx_mod = install_httpx(monkeypatch, payload={"code": 0, "data": {"isLogin": True}})
+
+    await qr_login._check_login_status("s1")
+
+    assert session["status"] == "expired"
+    assert httpx_mod.urls == []
+
+
+async def test_check_bilibili_httpx_exception_expires(monkeypatch):
+    page = FakePage()
+    context = FakeContext(page, cookies=[{"name": "SESSDATA", "value": "v"}])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context)
+    qr_login._active_sessions["s1"] = session
+
+    install_async(monkeypatch)
+    install_httpx(monkeypatch, exc=RuntimeError("网络炸了"))
+
+    await qr_login._check_login_status("s1")
+
+    assert session["status"] == "expired"
+
+
+async def test_check_douyin_success_requires_nickname(monkeypatch):
+    page = FakePage()
+    context = FakeContext(page, cookies=[{"name": "sessionid", "value": "v"}])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context, platform="douyin")
+    qr_login._active_sessions["s1"] = session
+
+    install_async(monkeypatch)
+    install_httpx(monkeypatch, payload={"status_code": 0, "user": {"nickname": "龙"}})
+    saved = {}
+    monkeypatch.setattr(qr_login.cookie_store, "save_cookies",
+                        lambda platform, text: saved.update(platform=platform))
+
+    await qr_login._check_login_status("s1")
+
+    assert session["status"] == "success"
+    assert saved["platform"] == "douyin"
+
+
+async def test_check_douyin_status_ok_without_nickname_expires(monkeypatch):
+    page = FakePage()
+    context = FakeContext(page, cookies=[{"name": "sessionid_ss", "value": "v"}])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context, platform="douyin")
+    qr_login._active_sessions["s1"] = session
+
+    install_async(monkeypatch)
+    install_httpx(monkeypatch, payload={"status_code": 0, "user": {"nickname": ""}})
+
+    await qr_login._check_login_status("s1")
+
+    assert session["status"] == "expired"
+
+
+async def test_check_douyin_no_session_cookie_skips_fetch(monkeypatch):
+    page = FakePage()
+    context = FakeContext(page, cookies=[{"name": "ttwid", "value": "x"}])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context, platform="douyin")
+    qr_login._active_sessions["s1"] = session
+
+    install_async(monkeypatch)
+    httpx_mod = install_httpx(monkeypatch, payload={"status_code": 0})
+
+    await qr_login._check_login_status("s1")
+
+    assert session["status"] == "expired"
+    assert httpx_mod.urls == []
+
+
+async def test_check_bilibili_refresh_screenshot_failure_swallowed(monkeypatch):
+    """二维码刷新截图失败不该打断轮询，状态仍按轮询结果走。"""
+    page = FakePage(query_exc=RuntimeError("页面关了"))
+    context = FakeContext(page, cookies=[])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context)
+    qr_login._active_sessions["s1"] = session
+
+    install_async(monkeypatch)
+
+    await qr_login._check_login_status("s1")
+
+    assert session["status"] == "expired"
+
+
+async def test_check_douyin_qr_lost_switches_to_verify_and_clicks_phone_tab(monkeypatch):
+    """抖音二维码消失 → 自动点「手机验证」并切状态，截整页回传。"""
+    phone_tab = FakeEl(text=" 手机验证 ")
+    long_text = FakeEl(text="手机号登录/注册/找回密码/查看更多帮助信息")  # 太长，不点
+    page = FakePage(imgs=[], canvases=[], divs=[long_text, phone_tab], shot=b"VERIFY")
+    context = FakeContext(page, cookies=[])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context, platform="douyin")
+    qr_login._active_sessions["s1"] = session
+
+    install_async(monkeypatch)
+
+    await qr_login._check_login_status("s1")
+
+    assert long_text.clicks == 0
+    assert phone_tab.clicks == 1
+    assert session["qr_image"] == data_url(b"VERIFY")
+
+
+async def test_check_douyin_phone_tab_click_failure_swallowed(monkeypatch):
+    """点切换按钮抛异常也要把整页截图回传。"""
+    class BadEl(FakeEl):
+        async def inner_text(self):
+            raise RuntimeError("元素已失效")
+
+    page = FakePage(imgs=[], canvases=[], divs=[BadEl(text="手机验证")], shot=b"VERIFY2")
+    context = FakeContext(page, cookies=[])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context, platform="douyin")
+    qr_login._active_sessions["s1"] = session
+
+    install_async(monkeypatch)
+
+    await qr_login._check_login_status("s1")
+
+    assert session["qr_image"] == data_url(b"VERIFY2")
+
+
+async def test_check_close_failure_swallowed(monkeypatch):
+    page = FakePage()
+    context = FakeContext(page, cookies=[])
+    browser = FakeBrowser(context, close_exc=RuntimeError("已经关了"))
+    session = make_session(page=page, browser=browser, context=context)
+    qr_login._active_sessions["s1"] = session
+
+    install_async(monkeypatch)
+
+    await qr_login._check_login_status("s1")  # 不该把异常抛出来
+
+    assert session["status"] == "expired"
+
+
+async def test_check_unexpected_error_marks_expired(monkeypatch):
+    class BoomContext(FakeContext):
+        async def cookies(self):
+            raise RuntimeError("context 崩了")
+
+    page = FakePage()
+    context = BoomContext(page)
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context)
+    qr_login._active_sessions["s1"] = session
+
+    install_async(monkeypatch)
+
+    await qr_login._check_login_status("s1")
+
+    assert session["status"] == "expired"
+    assert browser.closed == 1
+
+
+# ---------------- submit_verify_code ----------------
+
+
+async def test_submit_code_unknown_session():
+    out = await qr_login.submit_verify_code("nope", "1234")
+    assert out == {"ok": False, "message": "会话不存在"}
+
+
+async def test_submit_code_no_page():
+    qr_login._active_sessions["s1"] = make_session(page=None)
+    out = await qr_login.submit_verify_code("s1", "1234")
+    assert out == {"ok": False, "message": "页面不存在"}
+
+
+async def test_submit_code_input_not_found(monkeypatch):
+    page = FakePage(inputs=[FakeEl(attrs={"placeholder": "手机号", "type": "text"})])
+    qr_login._active_sessions["s1"] = make_session(page=page)
+    install_async(monkeypatch)
+
+    out = await qr_login.submit_verify_code("s1", "1234")
+
+    assert out == {"ok": False, "message": "找不到验证码输入框"}
+
+
+async def test_submit_code_success_by_placeholder(monkeypatch):
+    target = FakeEl(attrs={"placeholder": "请输入验证码"})
+    other = FakeEl(attrs={"placeholder": "手机号"})
+    confirm = FakeEl(text="确认登录")
+    page = FakePage(inputs=[other, target], buttons=[confirm])
+    qr_login._active_sessions["s1"] = make_session(page=page)
+    install_async(monkeypatch)
+
+    out = await qr_login.submit_verify_code("s1", "1234")
+
+    assert out["ok"] is True
+    assert target.filled == "1234"
+    assert other.filled is None
+    assert confirm.clicks == 1
+
+
+async def test_submit_code_success_by_input_type(monkeypatch):
+    # 代码用 type 里含 "code" 判断；text/number 这类通用 type 靠 placeholder 兜
+    target = FakeEl(attrs={"placeholder": "x", "type": "code"})
+    page = FakePage(inputs=[target], buttons=[])
+    qr_login._active_sessions["s1"] = make_session(page=page)
+    install_async(monkeypatch)
+
+    out = await qr_login.submit_verify_code("s1", "4321")
+
+    assert out["ok"] is True
+    assert target.filled == "4321"
+
+
+async def test_submit_code_no_matching_button_still_ok(monkeypatch):
+    target = FakeEl(attrs={"placeholder": "验证码"})
+    skip = FakeEl(text="换个方式")
+    page = FakePage(inputs=[target], buttons=[skip])
+    qr_login._active_sessions["s1"] = make_session(page=page)
+    install_async(monkeypatch)
+
+    out = await qr_login.submit_verify_code("s1", "1111")
+
+    assert out["ok"] is True
+    assert skip.clicks == 0
+
+
+async def test_submit_code_exception_reports_message(monkeypatch):
+    class BadInput(FakeEl):
+        async def get_attribute(self, name):
+            raise RuntimeError("页面已关闭")
+
+    page = FakePage(inputs=[BadInput()])
+    qr_login._active_sessions["s1"] = make_session(page=page)
+    install_async(monkeypatch)
+
+    out = await qr_login.submit_verify_code("s1", "1234")
+
+    assert out["ok"] is False
+    assert "提交验证码失败" in out["message"]
+
+
+async def test_check_bilibili_refresh_filters_bad_imgs_then_canvas(monkeypatch):
+    """刷新时：无 box / 太小 / 太宽 都被跳掉，落到 canvas。"""
+    canvas = FakeEl(160, 160, shot=b"REFRESH_CANVAS")
+    page = FakePage(
+        imgs=[FakeEl(shot=b"NOBOX"), FakeEl(40, 40, shot=b"SMALL"), FakeEl(400, 150, shot=b"WIDE")],
+        canvases=[FakeEl(30, 30, shot=b"TINY"), canvas],
+    )
+    context = FakeContext(page, cookies=[])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context)
+    qr_login._active_sessions["s1"] = session
+    install_async(monkeypatch)
+
+    await qr_login._check_login_status("s1")
+
+    assert session["qr_image"] == data_url(b"REFRESH_CANVAS")
+    # 每 3 秒刷一次，60 秒里刷 20 次，用的都是这块 canvas
+    assert canvas.shots >= 1
+
+
+async def test_check_bilibili_refresh_page_screenshot_when_no_qr(monkeypatch):
+    page = FakePage(imgs=[], canvases=[], shot=b"REFRESH_PAGE")
+    context = FakeContext(page, cookies=[])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context)
+    qr_login._active_sessions["s1"] = session
+    install_async(monkeypatch)
+
+    await qr_login._check_login_status("s1")
+
+    assert session["qr_image"] == data_url(b"REFRESH_PAGE")
+
+
+async def test_check_douyin_refresh_picks_square_img(monkeypatch):
+    big = FakeEl(400, 400, shot=b"BIG")
+    qr = FakeEl(180, 180, shot=b"DY_REFRESH")
+    page = FakePage(imgs=[big, qr])
+    context = FakeContext(page, cookies=[])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context, platform="douyin")
+    qr_login._active_sessions["s1"] = session
+    install_async(monkeypatch)
+
+    await qr_login._check_login_status("s1")
+
+    assert session["qr_image"] == data_url(b"DY_REFRESH")
+    assert big.shots == 0
+
+
+async def test_check_douyin_refresh_canvas_fallback(monkeypatch):
+    page = FakePage(imgs=[], canvases=[FakeEl(100, 100, shot=b"NO"), FakeEl(180, 180, shot=b"DYCANVAS")])
+    context = FakeContext(page, cookies=[])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context, platform="douyin")
+    qr_login._active_sessions["s1"] = session
+    install_async(monkeypatch)
+
+    await qr_login._check_login_status("s1")
+
+    assert session["qr_image"] == data_url(b"DYCANVAS")
+
+
+async def test_check_douyin_httpx_exception_expires(monkeypatch):
+    page = FakePage()
+    context = FakeContext(page, cookies=[{"name": "sessionid", "value": "v"}])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context, platform="douyin")
+    qr_login._active_sessions["s1"] = session
+    install_async(monkeypatch)
+    install_httpx(monkeypatch, exc=RuntimeError("风控拦了"))
+
+    await qr_login._check_login_status("s1")
+
+    assert session["status"] == "expired"
