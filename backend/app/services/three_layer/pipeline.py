@@ -363,7 +363,8 @@ async def _run_three_layer_main(
         # 动态编排：L3 失败降级——整片作为单段继续跑，不中断全链路
         warnings.append("L3 段落切分失败，降级为整片单段")
         seg_rows = []
-        segment_of_line = lambda _seq: None  # type: ignore[misc]
+        def segment_of_line(_seq):  # noqa: ARG001 L3 失败后整片单段，句→段映射恒为空
+            return None
 
     # ---------- Stage 4: L4 逐句精修 & L4.5 完整成文 ----------
     sentence_rows, evidence_rows, turn_rows, full_script = await run_stage4_refine(

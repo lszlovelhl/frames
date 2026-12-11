@@ -1110,7 +1110,7 @@ async def delete_memory(
             "DELETE FROM lib_embedding WHERE target_table='user_memory' AND target_id=:mid"
         ), {"mid": mem_id})
         # 删记忆
-        res = await db.execute(sa_text(
+        await db.execute(sa_text(
             "DELETE FROM user_memory WHERE id=:mid AND user_id=:uid"
         ), {"mid": mem_id, "uid": me["id"]})
         await db.commit()
@@ -1252,7 +1252,7 @@ async def delete_session(
         await db.execute(sa_text(
             "DELETE FROM chat_messages WHERE session_id=:sid"
         ), {"sid": session_id})
-        res = await db.execute(sa_text(
+        await db.execute(sa_text(
             "DELETE FROM chat_sessions WHERE id=:sid AND user_id=:uid"
         ), {"sid": session_id, "uid": me["id"]})
         await db.commit()
@@ -1501,4 +1501,4 @@ async def chat_stream(
     return StreamingResponse(gen(), media_type="text/event-stream")
 
 # 延迟导入避免循环依赖
-from app.routers.videos import VideoCreate
+from app.routers.videos import VideoCreate  # noqa: E402

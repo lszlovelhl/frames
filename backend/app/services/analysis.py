@@ -304,7 +304,6 @@ async def run_two_layer_breakdown(
         await set_progress(db, job, stage="two_l1", message="L1：出整体框架...", pct=30)
 
         duration_sec = video.duration_ms / 1000 if video.duration_ms else 100
-        vid_str = str(_vid)
 
         # 1. 先在异步 session 里把数据都查出来（避免线程池里查数据库导致锁冲突）
         # 从 raw_files.transcript 读转写数据（不是从 raw_transcript_sentence 表）
@@ -435,7 +434,6 @@ async def run_two_layer_breakdown(
         # 4. 存 elements 到 lib 表
         for elem in l1_data.get("elements", []):
             elem_type = elem.get("type", "technique")
-            elem_id = uuid.uuid4().hex
             elem_name = elem.get("name", "")
             elem_formula = elem.get("formula", elem.get("example", ""))
 

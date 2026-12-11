@@ -100,7 +100,7 @@ async def mark_failed(engine: Any, job_id: Any, reason: str) -> int:
         return int(result.rowcount or 0)
 
 
-async def run_guarded(
+async def run_guarded(  # noqa: UP047 PEP 695 泛型语法要求 3.12+，保留 TypeVar 兼容旧解释器
     factory: Callable[[], Awaitable[T]],
     *,
     budget: int,

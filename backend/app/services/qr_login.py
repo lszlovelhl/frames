@@ -318,7 +318,7 @@ async def _check_login_status(session_id: str):
                             data = resp.json()
                             if data.get("code") == 0 and data.get("data", {}).get("isLogin"):
                                 login_success = True
-                    except:
+                    except Exception:  # noqa: BLE001
                         pass
             else:
                 # 抖音：不能只看cookie，要确认真的能拿到用户信息
@@ -332,7 +332,7 @@ async def _check_login_status(session_id: str):
                             # 必须真的拿到用户数据才算登录成功
                             if data.get("status_code") == 0 and data.get("user") and data["user"].get("nickname"):
                                 login_success = True
-                    except:
+                    except Exception:  # noqa: BLE001
                         pass
             
             if login_success:
@@ -361,7 +361,7 @@ async def _check_login_status(session_id: str):
                 await session["browser"].close()
             if session.get("pw"):
                 await session["pw"].stop()
-        except:
+        except Exception:  # noqa: BLE001
             pass
 
 

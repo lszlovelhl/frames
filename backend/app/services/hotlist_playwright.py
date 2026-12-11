@@ -30,7 +30,7 @@ def parse_count(text: str) -> int:
     # 纯数字
     try:
         return int(text.replace(",", ""))
-    except:
+    except Exception:  # noqa: BLE001
         return 0
 
 

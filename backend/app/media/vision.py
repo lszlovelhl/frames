@@ -112,7 +112,6 @@ async def _describe_batch(frames: list[dict]) -> dict:
 async def describe_frames(frames: list[dict]) -> list[dict]:
     """输入抽帧列表，输出每帧简报 {seq,desc,text_overlay,emotion,style}"""
     briefs: dict[int, dict] = {}
-    loop = asyncio.get_running_loop()
     sem = asyncio.Semaphore(2)  # 控制并发，避免触发限流
 
     async def _one(batch: list[dict]):

@@ -361,7 +361,8 @@ _STRUCT_WORDS = (
 
 
 def _is_cliche_pair(a: str, b: str, best: str) -> bool:
-    quotes = lambda t: set(re.findall(r"[“\"'『「]([^”\"'』」]{4,})[”\"'』」]", t))
+    def quotes(t: str) -> set[str]:
+        return set(re.findall(r"[“\"'『「]([^”\"'』」]{4,})[”\"'』」]", t))
     qa, qb = quotes(a), quotes(b)
     if qa and qb:
         overlap = len(qa & qb) / min(len(qa), len(qb))

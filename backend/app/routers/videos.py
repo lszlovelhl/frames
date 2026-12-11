@@ -619,7 +619,7 @@ async def similar_videos(
     from sqlalchemy import text
 
 
-    video = await _video_or_404(db, video_id)
+    await _video_or_404(db, video_id)  # 只做存在性校验，后续按 video_id 查脚本
 
     # 找当前视频最新的 script
     row = (await db.execute(text(

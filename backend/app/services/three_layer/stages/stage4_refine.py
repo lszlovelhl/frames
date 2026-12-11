@@ -424,12 +424,6 @@ async def run_stage4_refine(
                 raw45 = re.sub(r"\[实际执行说明\][^\n]*\n?", "", raw45)
                 raw45 = re.sub(r"\[引用自\s*S\d+\]", "", raw45)
 
-                min_len = (
-                    max(1000, len(seg_rows) * 400)
-                    if bgm_ambience
-                    else max(1600, len(seg_rows) * 500)
-                )
-                hard_min = int(min_len * 0.9)
                 full_script = raw45[:20000]
 
                 # 段头时间确定性修正

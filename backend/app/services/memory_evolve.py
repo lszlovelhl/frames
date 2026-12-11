@@ -54,8 +54,8 @@ async def _extract_worth(user_msg: str, ai_reply: str) -> list[str]:
         "没有值得记的只输出 NONE。"
     )
     resp = await _call_qwen(prompt)
-    lines = [l.strip().lstrip("-•*0123456789. ") for l in resp.splitlines() if l.strip()]
-    out = [l for l in lines if l and l != "NONE"]
+    lines = [line.strip().lstrip("-•*0123456789. ") for line in resp.splitlines() if line.strip()]
+    out = [line for line in lines if line and line != "NONE"]
     return out[:2]
 
 

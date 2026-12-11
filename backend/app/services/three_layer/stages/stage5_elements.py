@@ -304,7 +304,6 @@ async def run_stage5_elements(
         raw = _line_to_sentence(sentences, item.get("source_line_no"))
         sent = next((r for r in sentence_rows if raw and int(r.seq) == int(raw["seq"])), None)
         seg = segment_of_line(int(raw["seq"])) if raw else None
-        dur = int(script.duration_ms or 0) or 1
         return {
             "证据原话": str(getattr(ref, "quote", "") or "")[:400],
             "秒数": f"{int(getattr(ref, 'start_ms', 0) or 0)}ms → {int(getattr(ref, 'end_ms', 0) or 0)}ms",

@@ -42,7 +42,7 @@ def estimate_bpm(wav_path: Path, sr: int = 16000) -> int | None:
             n = wf.getnframes()
             raw = wf.readframes(min(n, sr * 180))
         data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-        frame_len, hop = 1024, 512
+        frame_len = 1024
         # 只保留完整帧，避免末尾不足一帧导致 reshape 失败
         n_frames = len(data) // frame_len
         if n_frames < 200:

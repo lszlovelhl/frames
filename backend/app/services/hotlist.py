@@ -260,7 +260,7 @@ async def search_douyin_videos(keyword: str, limit: int = 20) -> list[dict[str, 
                 await browser.close()
             if 'pw' in dir():
                 await pw.stop()
-        except:
+        except Exception:  # noqa: BLE001 兜底：榜单解析失败不影响主流程
             pass
         return []
 

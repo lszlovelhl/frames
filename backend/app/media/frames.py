@@ -446,7 +446,6 @@ async def sample_frames(
         return path
 
     frames: list[dict[str, Any]] = []
-    prev_t: float | None = None
     for seq, t in enumerate(times):
         p = await _grab(seq, t)
         if p is None:
@@ -467,7 +466,6 @@ async def sample_frames(
             "path": str(p),
             "kind": "anchor" if is_anchor else kind,
         })
-        prev_t = t
 
     # 画面动态事件轨：1fps 帧差序列 → 转场点/运动爆发段（harness 精确层）
     events = detect_dynamic_events(diffs, duration)
