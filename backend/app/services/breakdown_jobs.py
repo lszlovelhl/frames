@@ -23,7 +23,6 @@ from app.db import SessionLocal, engine
 from app.media.resilience import classify_exception, reason_code
 from app.services import billing
 from app.services.analysis import (
-    build_media_brief,
     mark_done,
     mark_failed,
     run_three_layer_breakdown,
@@ -80,22 +79,24 @@ def _extract_collect_failure(exc: BaseException) -> dict[str, Any] | None:
         detail = getattr(cur, "detail", None)
         if isinstance(detail, dict) and detail.get("category"):
             found_detail = detail
-            if isinstance(cur, DownloadBlocked):
-                break
         if isinstance(cur, DownloadBlocked):
-            verdict = classify_exception(cur, platform=found_detail.get("platform", "") if found_detail else "")
-            return {
-                "stage": "download",
-                "platform": (found_detail or {}).get("platform", ""),
-                "category": verdict.category,
-                "error_type": reason_code(
-                    (found_detail or {}).get("platform", ""), verdict.category
-                ),
-                "retryable": verdict.retryable,
-                "attempts": (found_detail or {}).get("attempts", 1),
-                "last_error": str(cur)[:300],
-                "user_message": verdict.user_message,
-            }
+            platform = (found_detail or {}).get("platform", "")
+            verdict = classify_exception(cur, platform=platform)
+            # detail 由下载层产出，本身更权威：有值就用 detail 的，缺什么再用分类结果补。
+            # （此前这里只 return 分类结果，会把 detail 里的 error_type / user_message 盖掉；
+            #  更早的版本则因为多了一个 break，连这份结构化结果都拿不到，只剩裸 detail。）
+            evidence = dict(found_detail or {})
+            evidence.setdefault("stage", "download")
+            evidence.setdefault("platform", platform)
+            evidence.setdefault("category", verdict.category)
+            evidence.setdefault(
+                "error_type", reason_code(evidence.get("platform", ""), evidence["category"])
+            )
+            evidence.setdefault("retryable", verdict.retryable)
+            evidence.setdefault("attempts", 1)
+            evidence.setdefault("last_error", str(cur)[:300])
+            evidence.setdefault("user_message", verdict.user_message)
+            return evidence
         cur = cur.__cause__ or cur.__context__
 
     if found_detail:
@@ -521,8 +522,6 @@ async def process(job_id: str) -> None:
                 )
                 await db.commit()
                 return
-
-            media_brief = build_media_brief(manifest)
 
             # 无论两层还是三层，统一提前计算计费动作与预检
             action = billing.action_for_video(video.duration_ms)
