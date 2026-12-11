@@ -473,7 +473,7 @@ async def run_stage4_refine(
                         vis_lines.append(line)
                     dyn_lines = [f"- 动态：{_evt_director(e)}" for e in dyns]
                     if dyn_lines:
-                        vis_lines.append("".join(dyn_lines))
+                        vis_lines.append("\n".join(dyn_lines))
                     full_script = full_script + "\n" + "\n".join(vis_lines)
         except Exception as exc:
             q45["errors"].append(str(exc)[:160])
