@@ -364,6 +364,11 @@ async def load_raw_context(db: AsyncSession, video_id) -> dict[str, Any]:
             .order_by(M.RawTranscriptSentence.seq)
         )
     ).scalars().all()
+    # ASR 落库顺序不一定等于时间顺序（真机：某片 10 句里有 12 个 start_ms 逆序对，
+    # 直接按 seq 喂给模型会让 L3/L4 的「行号」与时间轴脱钩，最终段落时间自相矛盾）。
+    # 这里统一按 start_ms 重排并按重排后位置重编 in-memory seq，保证「行号=时间顺序」；
+    # id 不动，raw_sentence_id 仍然指向原始记录。
+    sentences = sorted(sentences, key=lambda r: (int(r.start_ms or 0), int(r.seq or 0)))
     shots = (
         await db.execute(
             select(M.RawShot).where(M.RawShot.video_id == video_id).order_by(M.RawShot.seq)
@@ -391,8 +396,8 @@ async def load_raw_context(db: AsyncSession, video_id) -> dict[str, Any]:
         "duration_ms": duration_ms,
         "platform": (manifest.platform if manifest else None) or "unknown",
         "sentences": [
-            {"id": r.id, "seq": r.seq, "start_ms": r.start_ms, "end_ms": r.end_ms, "text": r.text, "source": r.source}
-            for r in sentences
+            {"id": r.id, "seq": i + 1, "start_ms": r.start_ms, "end_ms": r.end_ms, "text": r.text, "source": r.source}
+            for i, r in enumerate(sentences)
         ],
         "shots": [
             {"id": r.id, "seq": r.seq, "start_ms": r.start_ms, "end_ms": r.end_ms, "desc": r.desc}

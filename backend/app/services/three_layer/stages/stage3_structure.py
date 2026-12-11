@@ -641,6 +641,29 @@ async def run_stage3_structure(
             int(r.start_ms or 0),
         )
     )
+
+    # 时间段同样以口播行为准：模型给的 start_ms/end_ms 在稀疏转写上会自相矛盾
+    # （真机复现：段4 start_ms=0 却排在段5 之后）。有口播句覆盖的段落，
+    # 用首句 start_ms / 末句 end_ms 重算，保证时间轴随 seq 单调；
+    # 纯画面段（无句子覆盖）保留模型值。
+    _sent_by_seq = {int(s.get("seq") or 0): s for s in sentences}
+    _retimed = 0
+    for _row in seg_rows:
+        _lo = int(_row.start_sentence_seq or 0)
+        _hi = int(_row.end_sentence_seq or 0)
+        _members = [_sent_by_seq[q] for q in range(_lo, _hi + 1) if q in _sent_by_seq]
+        if not _members:
+            continue
+        _st = min(int(m.get("start_ms") or 0) for m in _members)
+        _en = max(int(m.get("end_ms") or 0) for m in _members)
+        if _en <= _st:
+            continue
+        if (_row.start_ms, _row.end_ms) != (_st, _en):
+            _row.start_ms, _row.end_ms = _st, _en
+            _retimed += 1
+    if _retimed:
+        warnings.append(f"L3 时间段按口播句重算 {_retimed} 段（模型时间轴与行号不一致）")
+
     for _i, _row in enumerate(seg_rows, start=1):
         _row.seq = -(_i + 1000)
     await db.flush()
