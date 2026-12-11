@@ -339,12 +339,16 @@ async def persist_raw_layer(
         )
 
     await db.flush()
+    # 与 load_raw_context 保持一致：行号必须等于时间顺序，否则 L3/L4 的时间轴会自相矛盾
+    # （真机：ASR 落库顺序里同一片有 12 个 start_ms 逆序对）。落库记录的 seq 保持原值，
+    # 只在这里重排并重编返回的 seq，避免影响已写入的 raw_sentence_id 关联。
+    raw_sentences = sorted(raw_sentences, key=lambda r: (int(r.start_ms or 0), int(r.seq or 0)))
     return {
         "duration_ms": duration_ms,
         "platform": platform,
         "sentences": [
-            {"id": r.id, "seq": r.seq, "start_ms": r.start_ms, "end_ms": r.end_ms, "text": r.text, "source": r.source}
-            for r in raw_sentences
+            {"id": r.id, "seq": i + 1, "start_ms": r.start_ms, "end_ms": r.end_ms, "text": r.text, "source": r.source}
+            for i, r in enumerate(raw_sentences)
         ],
         "shots": [
             {"id": r.id, "seq": r.seq, "start_ms": r.start_ms, "end_ms": r.end_ms, "desc": r.desc}
