@@ -9,8 +9,8 @@ omit =
 branch = False
 
 [report]
-# 当前实测 42.0%，留 1 个点缓冲；每补一批测试就把这个数往上抬
-fail_under = 41
+# 当前实测 44.2%，留 1 个点缓冲；每补一批测试就把这个数往上抬
+fail_under = 43
 show_missing = True
 skip_covered = True
 exclude_lines =
