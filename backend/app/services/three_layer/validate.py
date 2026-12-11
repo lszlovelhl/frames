@@ -3,7 +3,8 @@
 处置口径严格按文档：
 - ``硬拦截``：该条不写库（并由调用方记录 dropped 原因）；
 - ``降级``：照常写库，但 ``status='draft'``、扣分并进评审队列；
-- ``质量分``：``quality_score = 100 − 15 × 降级项数``，``< 60`` 恒为 draft。
+- ``质量分``：``quality_score = 100 − DOWNGRADE_PENALTY × 降级项数``，
+  ``< DRAFT_THRESHOLD``（默认 60）恒为 draft。两个常量见 ``thresholds.py``。
 
 R3（时间自洽）在文档中的处置是"以原料为准**修正**后入库"，因此本模块提供
 ``correct_time`` 供写入前调用；若仍有无法修正的违规（end < start 等）才升级为硬拦截。
@@ -15,6 +16,12 @@ import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from typing import Any, Iterable, Sequence
+
+from app.services.three_layer.thresholds import (
+    DOWNGRADE_PENALTY,
+    DRAFT_THRESHOLD,
+    QUOTE_MIN_CHARS,
+)
 
 # ---------------- 词表（与 lib_tag 中 dimension='function_label' 一致，作为兜底） ----------------
 
@@ -237,13 +244,13 @@ class Verdict:
 
     @property
     def quality_score(self) -> float:
-        return max(0.0, 100.0 - 15.0 * self.downgrade_count)
+        return max(0.0, 100.0 - DOWNGRADE_PENALTY * self.downgrade_count)
 
     @property
     def status(self) -> str:
         if self.hard:
             return "rejected"
-        return "active" if self.quality_score >= 60 else "draft"
+        return "active" if self.quality_score >= DRAFT_THRESHOLD else "draft"
 
     @property
     def accepted(self) -> bool:
@@ -653,8 +660,10 @@ class Validator:
             self.r12_divergence(row, v)
             if not (0 <= float(row.get("emotion_intensity") or 0) <= 10):
                 v.hard.append("R2 情绪强度越界：emotion_intensity ∉ [0,10]")
-            if len(str(row.get("quote") or "")) < 8:
-                v.soft.append("R2 原话偏短：quote < 8 字（请核对是否为完整口播行）")
+            if len(str(row.get("quote") or "")) < QUOTE_MIN_CHARS:
+                v.soft.append(
+                    f"R2 原话偏短：quote < {QUOTE_MIN_CHARS} 字（请核对是否为完整口播行）"
+                )
         elif row_type == "script_evidence":
             self.r1_required(row_type, row, v)
             self.r2_enum(row_type, row, v)

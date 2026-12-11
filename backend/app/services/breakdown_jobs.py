@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as M
 from app.db import SessionLocal, engine
@@ -224,6 +225,27 @@ def _queue_add(job_id: str) -> None:
         return
     _pending.add(job_id)
     _get_queue().put_nowait(job_id)
+
+
+async def _reload_job(db: AsyncSession, job: M.BreakdownJob, job_id) -> M.BreakdownJob:
+    """取一个**仍挂在会话上**的 job 实例，供终态写入使用。
+
+    为什么必须有这一层：三层链路内部会 bulk delete 脚本层，并把 identity map 里的
+    脚本层对象摘掉（``purge_three_layer``）。一旦摘除动作波及调用方的 job，
+    后续 ``mark_done`` / ``mark_failed`` 就是往游离对象上写——不报错、``commit()``
+    也照样成功，但那一行永远不会被 UPDATE，job 永久停在 running / 50%，
+    连 ``evidence`` 都保持建表默认的 ``{}``（真实故障，排查了两轮才定位）。
+    """
+    import uuid as _uuid
+
+    try:
+        key = job_id if isinstance(job_id, _uuid.UUID) else _uuid.UUID(str(job_id))
+    except (TypeError, ValueError):
+        return job
+    fresh = (
+        await db.execute(select(M.BreakdownJob).where(M.BreakdownJob.id == key))
+    ).scalar_one_or_none()
+    return fresh or job
 
 
 async def _worker(idx: int) -> None:
@@ -520,6 +542,9 @@ async def process(job_id: str) -> None:
                 result = await run_three_layer_breakdown(
                     db, video, job, manifest=manifest, model=model
                 )
+            # 三层链路内部会把脚本层对象摘出 identity map，job 可能一起被摘；
+            # 终态写入前重新取一个 attached 实例，否则 mark_done / mark_failed 静默失效。
+            job = await _reload_job(db, job, job_id)
             if not result.get("ok"):
                 err = result.get("error") or "三层链路未产出有效结果"
                 logger.warning("拆解未成功：job=%s error=%s", job.id, err)

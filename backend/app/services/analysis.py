@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as M
 from app.services.prompt_store import load_active_prompt  # noqa: F401  (pipeline 反向复用)
+from app.services.structure_roles import build_roles, summarize as summarize_roles
 from app.services.zh import has_traditional, simplify_obj
 
 logger = logging.getLogger(__name__)
@@ -874,26 +875,39 @@ def _layer2(script, segments, curve, turns, sentences, model) -> dict:
 
 
 def _layer3(segments, model) -> dict:
-    items = [
-        {
-            "seq": s.seq,
-            "type": _clean_text(s.seg_type),
-            "title": _clean_text(s.title),
-            "start_ms": s.start_ms,
-            "end_ms": s.end_ms,
-            "hook_point": s.hook_point,
-            "payoff_point": s.payoff_point,
-            "emotion_level": s.emotion_peak,
-            "summary": _clean_text(s.summary),
-            "purpose": _clean_text(s.purpose),
-        }
-        for s in segments
-    ]
+    seg_roles = {r.seq: r for r in build_roles(segments)}
+
+    items = []
+    for s in segments:
+        r = seg_roles.get(s.seq)
+        items.append(
+            {
+                "seq": s.seq,
+                "type": _clean_text(s.seg_type),
+                "title": _clean_text(s.title),
+                "start_ms": s.start_ms,
+                "end_ms": s.end_ms,
+                "hook_point": s.hook_point,
+                "payoff_point": s.payoff_point,
+                "emotion_level": s.emotion_peak,
+                "summary": _clean_text(s.summary),
+                "purpose": _clean_text(s.purpose),
+                # 结构标注：叙事角色（钩子/铺垫/推进/转折/高潮/落点）+ 阶段色带 + 时长占比
+                "role": r.role if r else None,
+                "phase": r.phase if r else None,
+                "ratio": round(r.ratio, 4) if r else None,
+                "role_hint": r.hint if r else None,
+            }
+        )
     return {
         "layer": 3,
         "step": "main",
         "role_view": "编导",
-        "content": {"segments": items, "segment_count": len(items)},
+        "content": {
+            "segments": items,
+            "segment_count": len(items),
+            "structure": summarize_roles(list(seg_roles.values())),
+        },
         "source_type": "ai",
         "confidence": None,
         "model": model,

@@ -668,6 +668,10 @@ class ScriptScript(TimestampMixin, Base):
         String(16), default="draft", server_default=_sa_text("'draft'")
     )
     quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # 自检 / 质量标记（历史上由 ensure_self_review_schema 的 ALTER TABLE 补列，
+    # 这里显式声明，让 ORM 与 Core 都能访问——否则只能靠裸 SQL 操作这两列）
+    self_review: Mapped[str | None] = mapped_column(Text, nullable=True)
+    quality_flag: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     __table_args__ = (
         CheckConstraint(

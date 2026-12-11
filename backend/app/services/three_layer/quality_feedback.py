@@ -11,7 +11,8 @@ breakdown_jobs.evidence（已在 修复4 完成），本模块提供主流程侧
 
 对齐约束：
 - 只读聚合，不修改任何表；回写反馈仍由 pipeline 的 evidence 通道负责。
-- 质量口径与 validate.py 一致：quality_score ∈ [0,100]，<60 视为 draft（不合格）。
+- 质量口径与 validate.py 共用 ``thresholds.py``：quality_score ∈ [0,100]，
+  低于 ``DRAFT_THRESHOLD`` 视为 draft（不合格）。
 - 六张积木表：lib_topic / lib_hook / lib_copywriting / lib_quote / lib_method / lib_combo，
   均以 source_video_id 隔离（与 pipeline 写库口径一致，String 格式）。
 """
@@ -25,6 +26,7 @@ from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as M
+from app.services.three_layer.thresholds import DRAFT_THRESHOLD
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +39,6 @@ _LIB_MODELS: tuple[tuple[type[M.Base], str], ...] = (
     (M.LibMethod, "method"),
     (M.LibCombo, "combo"),
 )
-
-DRAFT_THRESHOLD = 60  # 与 validate.py 一致：quality_score < 60 → draft
 
 
 def summarize_lib_rows(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:

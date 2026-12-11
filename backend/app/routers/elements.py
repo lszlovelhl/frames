@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import chat
 from app.db import get_session
-from app.services import billing, element_library, embedding as emb_service
+from app.services import billing, biz_type, element_library, embedding as emb_service, viral_elements
 
 router = APIRouter()
 
@@ -76,6 +76,106 @@ async def list_elements(
             counts[st] = counts.get(st, 0) + 1
         return {"total": len(items), "status_counts": counts, "items": items}
     return data
+
+
+@router.get("/api/elements/topics/structure")
+async def topics_structure(limit: int = 300, db: AsyncSession = Depends(get_session)):
+    """选题结构体检：按商业五分型给选题库打标，返回分布与缺项。
+
+    分型是纯规则推导（不调模型、不改表），口径见 ``services/biz_type``：
+    流量型 / 变现型 / 人设型 / 认知型 / 案例型。
+    """
+    rows = (
+        await db.execute(
+            text(
+                "SELECT id, name, angle, mechanism, audience, pain_point, value_type "
+                "FROM lib_topic ORDER BY created_at DESC LIMIT :lim"
+            ),
+            {"lim": max(1, min(limit, 1000))},
+        )
+    ).fetchall()
+
+    items = []
+    types: list[str] = []
+    for row in rows:
+        m = dict(row._mapping)
+        res = biz_type.classify_row(m)
+        types.append(res["biz_type"])
+        items.append(
+            {
+                "id": str(m["id"]),
+                "name": m.get("name") or "",
+                "value_type": m.get("value_type") or "",
+                "biz_type": res["biz_type"],
+                "secondary": res["secondary"],
+                "confidence": res["confidence"],
+                "needs_review": res["needs_review"],
+                "reason": res["reason"],
+            }
+        )
+
+    dist = biz_type.distribution(types)
+    total = len(types) or 1
+    # 结构健康度：五型不能一支独大，也不能缺型。占比 <5% 视为缺位。
+    gaps = [t for t, c in dist.items() if c / total < 0.05]
+    dominant = max(dist.items(), key=lambda kv: kv[1])[0] if types else None
+    return {
+        "total": len(types),
+        "distribution": dist,
+        "dominant": dominant,
+        "gaps": gaps,
+        "needs_review": sum(1 for it in items if it["needs_review"]),
+        "items": items,
+    }
+
+
+@router.get("/api/elements/copy/tags")
+async def copy_tags(limit: int = 500, db: AsyncSession = Depends(get_session)):
+    """话术爆款元素体检：给话术库（copywriting + quote）与钩子打标签，返回覆盖率与缺项。
+
+    纯规则标注（不调模型、不改表），口径见 ``services.viral_elements``。
+    """
+    lim = max(1, min(limit, 2000))
+    copy_rows = (
+        await db.execute(
+            text(
+                "SELECT id, name, sentence_pattern, example_text, mechanism, copy_type, rhetoric "
+                "FROM lib_copywriting ORDER BY created_at DESC LIMIT :lim"
+            ),
+            {"lim": lim},
+        )
+    ).fetchall()
+    quote_rows = (
+        await db.execute(
+            text(
+                "SELECT id, text, structure, rewrite_template, mechanism "
+                "FROM lib_quote ORDER BY created_at DESC LIMIT :lim"
+            ),
+            {"lim": lim},
+        )
+    ).fetchall()
+    hook_rows = (
+        await db.execute(
+            text(
+                "SELECT id, name, position, sentence_pattern, expected_effect, mechanism "
+                "FROM lib_hook ORDER BY created_at DESC LIMIT :lim"
+            ),
+            {"lim": lim},
+        )
+    ).fetchall()
+
+    copies = [dict(r._mapping) for r in copy_rows]
+    quotes = [dict(r._mapping) for r in quote_rows]
+    hooks = [dict(r._mapping) for r in hook_rows]
+
+    summary = viral_elements.summarize([*copies, *quotes])
+    summary["sources"] = {"copywriting": len(copies), "quote": len(quotes), "hook": len(hooks)}
+    summary["hooks"] = viral_elements.hook_check(hooks)
+    summary["items"] = [
+        {"id": str(m["id"]), "name": m.get("name") or m.get("text") or "", **viral_elements.tag_row(m)}
+        for m in copies[:30]
+    ]
+    return summary
 
 
 class ElementMixBody(BaseModel):
@@ -238,7 +338,7 @@ _DISPLAY_SQL = {
     "lib_hook": "SELECT name, sentence_pattern, hook_type AS sub_type FROM lib_hook WHERE id=:i",
     "lib_quote": "SELECT text AS name, rewrite_template AS sentence_pattern, applicable_scene AS sub_type FROM lib_quote WHERE id=:i",
     "lib_copywriting": "SELECT name, example_text AS sentence_pattern, copy_type AS sub_type FROM lib_copywriting WHERE id=:i",
-    "lib_topic": "SELECT name, angle AS sentence_pattern, topic_type AS sub_type FROM lib_topic WHERE id=:i",
+    "lib_topic": "SELECT name, angle AS sentence_pattern, topic_type AS sub_type, mechanism FROM lib_topic WHERE id=:i",
     "lib_method": "SELECT name, usage_steps AS sentence_pattern, category AS sub_type FROM lib_method WHERE id=:i",
 }
 
@@ -274,7 +374,7 @@ async def semantic_search(
         row = (await db.execute(text(_DISPLAY_SQL[tbl]), {"i": h["target_id"]})).fetchone()
         if not row:
             continue
-        items.append({
+        item = {
             "table": tbl,
             "table_alias": next(k for k, v in _LIB_ALIAS.items() if v == tbl),
             "id": h["target_id"],
@@ -282,5 +382,13 @@ async def semantic_search(
             "name": row[0],
             "snippet": (row[1] or "")[:120],
             "sub_type": row[2],
-        })
+        }
+        if tbl == "lib_topic":
+            # 选题额外带商业分型（第二维度）：怎么勾人 × 干什么活
+            biz = biz_type.classify(
+                name=row[0] or "", angle=row[1] or "", mechanism=row[3] or ""
+            )
+            item["biz_type"] = biz["biz_type"]
+            item["biz_reason"] = biz["reason"]
+        items.append(item)
     return {"query": q, "count": len(items), "items": items}

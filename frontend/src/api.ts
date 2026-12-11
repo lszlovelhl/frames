@@ -102,6 +102,44 @@ export interface VideoItem {
   latest_analysis?: { id: string; status: string; current_layer: number; summary: Record<string, unknown> } | null;
 }
 
+export interface PeerCompareProfile {
+  title: string;
+  segment_count: number;
+  duration_s: number;
+  video_duration_s: number;
+  coverage_pct: number;
+  density_per_min: number;
+  avg_segment_s: number;
+  phase_pct: Record<string, number>;
+  role_sequence: string[];
+  missing: string[];
+  peak_at_pct: number | null;
+  has_turn: boolean;
+  has_cta: boolean;
+  elements: {
+    total: number;
+    coverage: Array<{ element: string; count: number; pct: number }>;
+    gaps: string[];
+  };
+  data_quality: string[];
+}
+
+export interface PeerCompareResult {
+  mine: PeerCompareProfile;
+  peer: PeerCompareProfile;
+  dimensions: Array<{
+    key: string;
+    label: string;
+    mine: number;
+    peer: number;
+    unit: string;
+    verdict: string;
+    diff: number | null;
+  }>;
+  suggestions: Array<{ dimension: string; action: string; why: string }>;
+  compliance: { mode: string; note: string };
+}
+
 export interface VideoStatsComment {
   comment_id: string;
   user_name: string;
@@ -171,6 +209,14 @@ export interface SegmentInfo {
   payoff_point: boolean;
   emotion_level: number | null;
   summary: string | null;
+  /** 结构标注（后端推导）：叙事角色 钩子/铺垫/推进/转折/高潮/落点 */
+  role?: string | null;
+  /** 阶段色带：开场/展开/转折/高潮/收束 */
+  phase?: string | null;
+  /** 占全片时长比例 0~1 */
+  ratio?: number | null;
+  /** 角色判定依据（hover 提示） */
+  role_hint?: string | null;
 }
 
 export interface NoteInfo {
@@ -587,6 +633,11 @@ export const api = {
   /** 拆解质量总览：每条任务的成稿分与元素库覆盖情况 */
   qualityOverview: () => request<{ items: QualityOverviewItem[] }>("/api/analyses/quality-overview"),
 
+  /** 同行结构对标：两条已拆解视频比结构，不产出可替换文案 */
+  comparePeer: (analysisId: string, peerId: string) =>
+    request<PeerCompareResult>(
+      `/api/analyses/${analysisId}/compare?peer=${encodeURIComponent(peerId)}`,
+    ),
   getAnalysis: (analysisId: string) => request<AnalysisResult>(`/api/analyses/${analysisId}`),
   getVideoDetail: (videoId: string) =>
     request<VideoItem & { detail: VideoDetail; stats?: VideoStatsView }>(`/api/videos/${videoId}/detail`),
@@ -600,6 +651,47 @@ export const api = {
     const qs = sp.toString();
     return request<ElementListResp>(`/api/elements${qs ? `?${qs}` : ""}`);
   },
+  /** 选题结构体检：商业五分型分布（流量/变现/人设/认知/案例） */
+  topicsStructure: (limit = 300) =>
+    request<{
+      total: number;
+      distribution: Record<string, number>;
+      dominant: string | null;
+      gaps: string[];
+      needs_review: number;
+      items: Array<{
+        id: string;
+        name: string;
+        value_type: string;
+        biz_type: string;
+        secondary: string | null;
+        confidence: number;
+        needs_review: boolean;
+        reason: string;
+      }>;
+    }>(`/api/elements/topics/structure?limit=${limit}`),
+  /** 话术爆款元素体检：八类元素覆盖率 + 前3秒弱钩子 */
+  copyTags: (limit = 500) =>
+    request<{
+      total: number;
+      coverage: Array<{ element: string; count: number; pct: number }>;
+      gaps: string[];
+      bare: number;
+      avg_tags: number;
+      sources: { copywriting: number; quote: number; hook: number };
+      hooks: {
+        checked: number;
+        weak: number;
+        items: Array<{ id: string; name: string; position: string; elements: string[] }>;
+      };
+      items: Array<{
+        id: string;
+        name: string;
+        elements: string[];
+        hits: Record<string, string[]>;
+        count: number;
+      }>;
+    }>(`/api/elements/copy/tags?limit=${limit}`),
   // ---- 语义检索（向量）----
   semanticSearch: (params: { q: string; table?: string; top_k?: number }) => {
     const sp = new URLSearchParams();

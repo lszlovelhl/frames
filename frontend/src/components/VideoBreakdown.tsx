@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BASE, api, type AnalysisResult, type ElementInfo, type FrameInfo, type SegmentInfo, type VideoItem, type VideoStatsHistoryPoint, type VideoStatsHistoryView, type VideoStatsView } from "../api";
+import { SegmentsPanel } from "./ResultPanels";
+import { PeerComparePanel } from "./PeerComparePanel";
 
 /* ---------------- 工具 ---------------- */
 function fmt(ms: number): string {
@@ -889,7 +891,7 @@ export default function VideoBreakdown({ video, result, onCreateWithElements }: 
 
   const segments = useMemo(() => result.layers.find((l) => l.layer === 3)?.segments ?? [], [result]);
   const notes = useMemo(() => result.layers.find((l) => l.layer === 4)?.notes ?? [], [result]);
-  const [activeTab, setActiveTab] = useState<"script" | "curve" | "segments" | "elements" | "transcript" | "storyboard" | "other">("script");
+  const [activeTab, setActiveTab] = useState<"script" | "curve" | "segments" | "elements" | "transcript" | "storyboard" | "compare" | "other">("script");
   const l2c = useMemo(() => (result.layers.find((l) => l.layer === 2)?.content ?? {}) as Record<string, unknown>, [result]);
   const videoUrl = video.media?.video_url ? `${BASE}${video.media.video_url}` : null;
 
@@ -1055,6 +1057,7 @@ export default function VideoBreakdown({ video, result, onCreateWithElements }: 
             ["storyboard", "画面分镜"],
             ["elements", "元素提炼"],
             ["transcript", "转写"],
+            ["compare", "同行对标"],
             ["other", "辅助参考"],
           ] as const).map(([key, label]) => (
             <button
@@ -1081,7 +1084,10 @@ export default function VideoBreakdown({ video, result, onCreateWithElements }: 
         )}
         {activeTab === "curve" && <L2Panel c={l2c} />}
         {activeTab === "segments" && (
-          <SegmentsFromScript fullScript={result.full_script} />
+          <>
+            <SegmentsPanel segments={segments} />
+            <SegmentsFromScript fullScript={result.full_script} />
+          </>
         )}
         {activeTab === "elements" && (
           <ElementsPanel elements={elements} segments={segments} onSeek={seekTo} onReview={reviewElement} onCreateWithElements={onCreateWithElements} />
@@ -1089,6 +1095,7 @@ export default function VideoBreakdown({ video, result, onCreateWithElements }: 
         {activeTab === "transcript" && detail && (
           <TranscriptPanel segments={detail.transcript_segments} text={detail.transcript_text} onSeek={seekTo} />
         )}
+        {activeTab === "compare" && <PeerComparePanel analysisId={result.id} />}
         {activeTab === "other" && (
           <>
             <div className="mb-3 rounded-lg border border-text-[var(--accent)]/20 bg-text-[var(--accent)]/5 p-3 text-xs text-[var(--accent-hover)]/80">

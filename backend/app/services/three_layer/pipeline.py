@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import logging
+import os
+from pathlib import Path
 from typing import Any, Sequence
 
 from sqlalchemy import select
@@ -34,6 +36,14 @@ from app.services.three_layer.stages import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 向后兼容：旧变量名 FRAMES_REPLAY_CAPTURE 仍然生效（迁移到通用包时改过名）。
+# 优先级：新名 > 旧名。生产环境若已设了旧名，不必改配置。
+if os.getenv("FRAMES_REPLAY_CAPTURE") and not os.getenv("REPLAY_CAPTURE"):
+    os.environ["REPLAY_CAPTURE"] = os.environ["FRAMES_REPLAY_CAPTURE"]
+
+#: 闸门样本目录。与 scripts/replay_baseline.py 的 STORE 必须一致。
+REPLAY_STORE = Path(__file__).resolve().parents[3] / ".replay"
 
 __all__ = [
     "Progress",
@@ -442,6 +452,7 @@ async def _run_three_layer_main(
 
     # ---------- 七维结构化推导（纯函数，零新增 LLM 调用，结果落 evidence JSON） ----------
     from app.services.three_layer import completion, dimensions, quality_gate, rhythm
+    from replay_guard import record as replay_record
 
     seg_dicts = [
         {
@@ -557,6 +568,22 @@ async def _run_three_layer_main(
         "element_baseline": element_baseline,
     }
     gate = quality_gate.evaluate_quality_gate(gate_payload)
+
+    # 旁路录制一份真实闸门样本（失败不阻塞，见 replay_guard 的录制约定）。
+    # 目的：改动 quality_gate 阈值后，用历史真实 payload 回放比对，
+    # 而不是靠"跑一次看看"判断影响面。
+    replay_record(
+        "gate",
+        gate_payload,
+        gate,
+        meta={
+            "label": f"闸门 {str(script.id)[:8]}",
+            "script_id": str(script.id),
+            "video_id": str(script.video_id or ""),
+            "source": "pipeline",
+        },
+        store=REPLAY_STORE,
+    )
     if not gate["passed"]:
         warnings.append(
             f"质量门未通过（score={gate['score']}，问题 {len(gate['issues'])} 项），"
