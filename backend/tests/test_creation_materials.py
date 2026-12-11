@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import pytest
 
-from app.services import creation_materials as cm
 from app.routers import chat as chat_router
 from app.routers import creations as creations_router
+from app.services import creation_materials as cm
 
 
 # ==============================================================

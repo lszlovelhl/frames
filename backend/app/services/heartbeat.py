@@ -131,7 +131,6 @@ async def _build_greet(db, uid: str) -> str | None:
 async def _run_dream(db, uid: str) -> list[str]:
     """执行一次记忆结晶，返回新提炼的记忆列表（空=没有新的）。"""
     try:
-        from app.services.memory_dream import run_dream_background
         # 复用后台任务逻辑但同步拿结果
         from app.services.memory_dream import maybe_run_dream
         result = await maybe_run_dream(db)

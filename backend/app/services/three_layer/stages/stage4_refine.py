@@ -3,12 +3,12 @@
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import math
 import re
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,13 +24,12 @@ from app.services.three_layer.prompts import (
 )
 from app.services.three_layer.stages.common import (
     Progress,
-    _PipelineAbort,
     _clamp_intensity,
     _derive_turn_points,
-    _detect_annotation_cliches,
     _flag_asr_dubious,
     _fmt_transcript,
     _line_to_sentence,
+    _PipelineAbort,
     _run_layer,
     _understand_video_frames,
 )
@@ -425,12 +424,6 @@ async def run_stage4_refine(
                 raw45 = re.sub(r"\[实际执行说明\][^\n]*\n?", "", raw45)
                 raw45 = re.sub(r"\[引用自\s*S\d+\]", "", raw45)
 
-                min_len = (
-                    max(1000, len(seg_rows) * 400)
-                    if bgm_ambience
-                    else max(1600, len(seg_rows) * 500)
-                )
-                hard_min = int(min_len * 0.9)
                 full_script = raw45[:20000]
 
                 # 段头时间确定性修正
@@ -480,7 +473,7 @@ async def run_stage4_refine(
                         vis_lines.append(line)
                     dyn_lines = [f"- 动态：{_evt_director(e)}" for e in dyns]
                     if dyn_lines:
-                        vis_lines.append("".join(dyn_lines))
+                        vis_lines.append("\n".join(dyn_lines))
                     full_script = full_script + "\n" + "\n".join(vis_lines)
         except Exception as exc:
             q45["errors"].append(str(exc)[:160])

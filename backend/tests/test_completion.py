@@ -1,18 +1,19 @@
 """完播驱动要素推导纯函数测试（completion.py，离线）。"""
 from __future__ import annotations
 
+from fixtures.sample_data import DURATION_MS, SAMPLE_SEGMENTS, SAMPLE_SENTENCES
+
 from app.services.three_layer.completion import (
     DRIVER_CATALOG,
+    DRIVER_CLIMAX_PAYOFF,
     DRIVER_CTA_CLOSE,
     DRIVER_CURIOUSITY_GAP,
     DRIVER_HOOK_OPEN,
-    DRIVER_CLIMAX_PAYOFF,
     DRIVER_VALUE_DENSITY,
     MAX_DRIVERS,
     derive_completion_drivers,
     summarize_completion_drivers,
 )
-from fixtures.sample_data import DURATION_MS, SAMPLE_SEGMENTS, SAMPLE_SENTENCES
 
 
 def _types(drivers):

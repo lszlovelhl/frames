@@ -380,10 +380,10 @@ def _group_stages(
         # 主题优先用库段标题（新链路模型给的是「高分高刷是数字游戏吗」这类概括），
         # 标题缺失时才退回首句引用——首句只是原文，不是概括。
         title = ""
-        for text, weight in sorted(cur["titles"], key=lambda x: -x[1]):
-            if not text or _looks_broken(text):
+        for title_text, weight in sorted(cur["titles"], key=lambda x: -x[1]):
+            if not title_text or _looks_broken(title_text):
                 continue
-            title = text.strip().strip("「」“”").rstrip("。！？，、；：")
+            title = title_text.strip().strip("「」“”").rstrip("。！？，、；：")
             if title:
                 break
         quote = ""

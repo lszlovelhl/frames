@@ -20,7 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import chat
 from app.db import get_session
-from app.services import billing, biz_type, element_library, embedding as emb_service, viral_elements
+from app.services import billing, biz_type, element_library, viral_elements
+from app.services import embedding as emb_service
 
 router = APIRouter()
 

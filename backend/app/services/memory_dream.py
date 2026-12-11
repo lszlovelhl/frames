@@ -113,7 +113,7 @@ async def _consolidate_one(db, user_id: str) -> int:
             memories = data.get("memories", [])
     except Exception:
         # JSON 解析失败，退化为逐行解析
-        memories = [l.strip().lstrip("- ").strip() for l in resp.splitlines() if l.strip()]
+        memories = [line.strip().lstrip("- ").strip() for line in resp.splitlines() if line.strip()]
 
     for line in memories:
         line = (line or "").strip()

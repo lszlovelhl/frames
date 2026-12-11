@@ -5,6 +5,15 @@ dict 数据确定性推导出来。
 """
 from __future__ import annotations
 
+from fixtures.sample_data import (
+    DURATION_MS,
+    SAMPLE_CURVE_OK,
+    SAMPLE_LIB_COUNTS_OK,
+    SAMPLE_SEGMENTS,
+    SAMPLE_SENTENCES,
+    SAMPLE_SHOTS,
+)
+
 from app.services.three_layer.completion import derive_completion_drivers
 from app.services.three_layer.dimensions import (
     DIMENSION_KEYS,
@@ -14,14 +23,6 @@ from app.services.three_layer.dimensions import (
     assemble_dimensions,
 )
 from app.services.three_layer.rhythm import derive_rhythm
-from fixtures.sample_data import (
-    DURATION_MS,
-    SAMPLE_CURVE_OK,
-    SAMPLE_LIB_COUNTS_OK,
-    SAMPLE_SEGMENTS,
-    SAMPLE_SENTENCES,
-    SAMPLE_SHOTS,
-)
 
 
 def _good_kwargs():

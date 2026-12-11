@@ -15,7 +15,7 @@
 """
 import logging
 import uuid
-from datetime import datetime, time, timedelta
+from datetime import datetime, time
 
 from fastapi import HTTPException
 from sqlalchemy import func, select

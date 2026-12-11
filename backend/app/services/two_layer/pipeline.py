@@ -12,6 +12,7 @@ from typing import Any
 
 from app.ai import chat
 from app.services.llm_json import parse_json_loose
+
 from .prompts_l1 import L1_SYSTEM, L1_USER_TEMPLATE
 from .prompts_l2 import L2_SYSTEM, L2_USER_TEMPLATE
 

@@ -22,13 +22,13 @@ import sqlite3
 import subprocess
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 
-from sqlalchemy import DateTime, JSON, Uuid, text  # noqa: E402
+from sqlalchemy import JSON, DateTime, Uuid, text  # noqa: E402
 from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
 
 from app import models as _models_  # noqa: E402,F401  确保 metadata 完整
@@ -47,8 +47,8 @@ _BUSINESS_TABLES = [
 def _iso(v):
     if isinstance(v, datetime):
         if v.tzinfo is None:
-            v = v.replace(tzinfo=timezone.utc)
-        return v.astimezone(timezone.utc).isoformat()
+            v = v.replace(tzinfo=UTC)
+        return v.astimezone(UTC).isoformat()
     if isinstance(v, uuid.UUID):
         # 与 SQLAlchemy Uuid(SQLite CHAR(32)) 存储一致：无连字符 hex
         return v.hex

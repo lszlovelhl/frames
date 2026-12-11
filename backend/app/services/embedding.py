@@ -75,7 +75,6 @@ def embed_cache_stats() -> dict:
 
 async def _embed_local(texts: list[str]) -> list[list[float]]:
     """本地 Ollama embedding（/api/embed 批量端点）。隐私：文本只在本机处理。"""
-    import httpx
     # 批量端点一次最多 64 条，分批
     results: list[list[float]] = []
     async with httpx.AsyncClient(timeout=120) as client:

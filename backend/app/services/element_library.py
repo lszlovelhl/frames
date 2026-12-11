@@ -22,7 +22,7 @@ lib_mix_draft          综合       AI 组合/变异产物（待质控草稿）
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import select

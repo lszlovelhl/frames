@@ -17,6 +17,18 @@ cd frontend && npm run build             # 前端必须能构建通过
 
 后端跑起来按 `run/` 里的脚本。
 
+合入闸门（AI 改完代码先自检）：
+
+```bash
+run/install-git-hooks      # 新 clone / 换机器先装一次（.git/hooks 不进版本库）
+run/aigen-gate              # 查未提交改动：硬编码密钥 / SQL 拼串 / str(uuid) / 无超时 / 未声明依赖
+run/aigen-gate --all        # 全量盘点，看存量
+```
+
+FAIL 拦提交、WARN 只提示；第 1 条（先审假设）和第 6 条（退路）自动判不了，每次都会打印人工项。
+误报出口只有两个：`tests/` 下的 `uuid_text` 不判（负向用例必须写得出错误写法），
+以及同一行写明 `# aigen-gate: allow <check>` 的显式豁免 —— 别用 `--no-verify` 绕过。
+
 ## 2. 硬规则（这些踩过坑，别重来）
 
 1. **改了提示词必须回写数据库。**

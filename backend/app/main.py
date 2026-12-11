@@ -31,8 +31,8 @@ from app.routers import elements as elements_router
 from app.routers import export as export_router
 from app.routers import feishu_webhook as feishu_webhook_router
 from app.routers import platforms as platforms_router
-from app.routers import prompts as prompts_router
 from app.routers import products as products_router
+from app.routers import prompts as prompts_router
 from app.routers import providers as providers_router
 from app.routers import usage as usage_router
 from app.routers import videos as videos_router
@@ -191,6 +191,7 @@ app.include_router(collection_router.router)
 app.include_router(export_router.router)
 
 # 本地媒体静态服务：/media/<work_dir>/...
+# 目录在 app.core.config 里就已建好（StaticFiles 遇到缺失目录会抛 RuntimeError）
 app.mount("/media", StaticFiles(directory=str(MEDIA_DIR)), name="media")
 
 logger = logging.getLogger("app.main")

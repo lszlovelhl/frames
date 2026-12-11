@@ -19,7 +19,8 @@ topic_type 回答"怎么勾住人"，biz_type 回答"这条选题在账号里承
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 BIZ_TYPES: tuple[str, ...] = ("流量型", "变现型", "人设型", "认知型", "案例型")
 

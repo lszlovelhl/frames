@@ -1,22 +1,28 @@
 """自动采集定时任务"""
 import asyncio
 import logging
-from datetime import datetime, time
+from datetime import datetime
 
 from sqlalchemy import select
 
 from app.db import SessionLocal
 from app.models import CollectionConfig, Video
-from app.services.hotlist import fetch_bilibili_hotlist, fetch_douyin_hotlist, save_hotlist_to_db, search_bilibili_videos, search_douyin_videos
+from app.services.hotlist import (
+    fetch_bilibili_hotlist,
+    fetch_douyin_hotlist,
+    save_hotlist_to_db,
+    search_bilibili_videos,
+    search_douyin_videos,
+)
 
 logger = logging.getLogger(__name__)
 
 
 async def add_video_to_queue(url: str, platform: str = "bilibili"):
     """把视频加入拆解队列"""
-    from app.media.downloader import download
-    from app.media.platform import detect_platform
     from pathlib import Path
+
+    from app.media.downloader import download
 
     try:
         # 检查是否已存在

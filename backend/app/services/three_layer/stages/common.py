@@ -6,11 +6,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 import os
 import re
+from collections.abc import Awaitable, Callable, Sequence
 from types import SimpleNamespace
-from typing import Any, Awaitable, Callable, Sequence
+from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import delete, select
@@ -26,9 +26,7 @@ from app.services.zh import simplify_obj
 from .. import emotion, validate
 from ..few_shot import render_few_shots
 from ..prompts import (
-    LAYER_ARRAY_KEYS,
     LAYER_CODES,
-    LAYER_LABELS,
     TEMPLATES,
     THREE_LAYER_CONTRACT,
 )
@@ -363,7 +361,8 @@ _STRUCT_WORDS = (
 
 
 def _is_cliche_pair(a: str, b: str, best: str) -> bool:
-    quotes = lambda t: set(re.findall(r"[“\"'『「]([^”\"'』」]{4,})[”\"'』」]", t))
+    def quotes(t: str) -> set[str]:
+        return set(re.findall(r"[“\"'『「]([^”\"'』」]{4,})[”\"'』」]", t))
     qa, qb = quotes(a), quotes(b)
     if qa and qb:
         overlap = len(qa & qb) / min(len(qa), len(qb))
@@ -729,6 +728,7 @@ async def _understand_video_frames(
         return await _understand_video_frames_ip(shots, scenes, model)
     
     import base64
+
     from app.ai import chat as _ai_chat
 
     if not shots:
@@ -784,6 +784,7 @@ async def _understand_video_frames_ip(
     model: str = "vision",
 ) -> str:
     import base64
+
     from app.ai import chat as _ai_chat
 
     scene_shots = [[] for _ in scenes]

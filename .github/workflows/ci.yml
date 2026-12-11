@@ -1,10 +1,14 @@
 name: CI
 
+# 所有分支的 push 与 PR 都要跑 —— 之前只挂 main，PR #9（base 是 feat 分支）
+# 全程没被检查过一次，等于没有 CI。
 on:
   push:
-    branches: [main]
   pull_request:
-    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   backend-test:
@@ -15,6 +19,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 闸门要拿 base sha 做 diff，浅克隆拿不到
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -28,8 +35,30 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-test.txt
 
-      - name: Run tests
-        run: pytest -q
+      - name: Lint (ruff)
+        run: ruff check app tests scripts
+
+      - name: Tests + coverage gate
+        # .coveragerc 的 fail_under 就是门槛，必须带 --cov 才会生效
+        run: pytest --cov=app --cov-report=term-missing
+
+      - name: Merge gate (aigen_gate)
+        # WARN 放行、FAIL 拦下；脚本退出码 0/1 都算过
+        run: |
+          if [ -n "${{ github.event.pull_request.base.sha }}" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+          echo "[ci] gate base=$BASE"
+          set +e
+          ../run/aigen-gate --base "$BASE"
+          rc=$?
+          set -e
+          if [ "$rc" -ge 2 ]; then
+            echo "[ci] 合入闸门判定 FAIL，已中断"
+            exit 1
+          fi
 
   frontend-build:
     runs-on: ubuntu-latest

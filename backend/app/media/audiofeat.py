@@ -42,7 +42,7 @@ def estimate_bpm(wav_path: Path, sr: int = 16000) -> int | None:
             n = wf.getnframes()
             raw = wf.readframes(min(n, sr * 180))
         data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-        frame_len, hop = 1024, 512
+        frame_len = 1024
         # 只保留完整帧，避免末尾不足一帧导致 reshape 失败
         n_frames = len(data) // frame_len
         if n_frames < 200:
@@ -76,15 +76,14 @@ def split_bgm(audio_path: str, out_dir: Path, model: str = "htdemucs") -> dict[s
     """demucs 分离 vocals / no_vocal(bgm)。返回文件路径或失败原因。"""
     out_dir.mkdir(parents=True, exist_ok=True)
     try:
-        from demucs.pretrained import get_model
-        from demucs.apply import apply_model
         import torch
         import torchaudio
+        from demucs.apply import apply_model
+        from demucs.pretrained import get_model
     except ImportError:
         return {"ok": False, "reason": "demucs/torch 未安装（BGM 分离暂不可用）"}
 
     try:
-        import numpy as np
 
         audio, sr = torchaudio.load(audio_path)
         if audio.shape[0] > 1:

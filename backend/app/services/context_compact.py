@@ -9,7 +9,6 @@
 - 执行：后台异步任务（asyncio.create_task），不拖慢用户响应
 """
 
-import asyncio
 import logging
 
 from sqlalchemy import text as sa_text
@@ -25,9 +24,15 @@ OLLAMA_URL = "http://127.0.0.1:11434/api/generate"
 OLLAMA_MODEL = "qwen3.5:latest"
 
 
-async def ensure_summary_schema() -> None:
-    """幂等：给 chat_sessions 补 summary 列（SQLite ALTER 无 IF NOT EXISTS）。"""
-    from app.db import engine
+async def ensure_summary_schema(target_engine=None) -> None:
+    """幂等：给 chat_sessions 补 summary / summarized_cnt / preferences 列。
+
+    参数化的原因：这些列历史上都是裸 SQL 加的，模型里没有，``create_all`` 建不出；
+    内存库测试要跟线上同构，就必须能对测试引擎跑同一份迁移，而不是复制一遍 SQL。
+    """
+    from app.db import engine as default_engine
+
+    engine = target_engine or default_engine
 
     async with engine.connect() as conn:
         rows = await conn.execute(sa_text("PRAGMA table_info(chat_sessions)"))
@@ -36,6 +41,9 @@ async def ensure_summary_schema() -> None:
             await conn.execute(sa_text("ALTER TABLE chat_sessions ADD COLUMN summary TEXT DEFAULT ''"))
         if "summarized_cnt" not in cols:
             await conn.execute(sa_text("ALTER TABLE chat_sessions ADD COLUMN summarized_cnt INTEGER DEFAULT 0"))
+        # preferences：chat.py 一直在裸 SQL 读写这一列，但模型和历史库里都没有 → 整条链路静默失效
+        if "preferences" not in cols:
+            await conn.execute(sa_text("ALTER TABLE chat_sessions ADD COLUMN preferences TEXT"))
         await conn.commit()
 
 

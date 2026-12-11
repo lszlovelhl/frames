@@ -231,15 +231,16 @@ def get_cookie_file_for(platform: str) -> str | None:
 
 async def verify_cookie(platform: str) -> dict:
     """真实验证cookie是否有效，更新状态。"""
-    import httpx
     import os
+
+    import httpx
     
     cookie_file = get_cookie_file_for(platform)
     if not cookie_file or not os.path.exists(cookie_file):
         return get_status(platform)
     
     # 读取cookie文件
-    with open(cookie_file, "r", encoding="utf-8") as f:
+    with open(cookie_file, encoding="utf-8") as f:
         cookie_text = f.read()
     
     # 把Netscape格式cookie转成dict

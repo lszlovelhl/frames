@@ -8,7 +8,6 @@
 """
 import asyncio
 import difflib
-import json
 import logging
 import os
 import re
@@ -16,10 +15,9 @@ import subprocess
 import time
 from pathlib import Path
 
+from app.media import ffbin
 from app.services.llm_json import parse_json_loose
 from app.services.zh import to_simplified
-
-from app.media import ffbin
 
 logger = logging.getLogger(__name__)
 

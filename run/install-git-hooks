@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# 安装仓库自带的 git 钩子（.git/hooks 不入版本库，换 clone / 换机器要装一次）
+# 用法：run/install-git-hooks        # 装/更新
+#      run/install-git-hooks --force  # 覆盖已有同名钩子（默认遇冲突先备份）
+set -euo pipefail
+
+REPO="$(git rev-parse --show-toplevel)"
+SRC_DIR="$REPO/run/git-hooks"
+DST_DIR="$REPO/.git/hooks"
+FORCE="${1:-}"
+
+[ -d "$SRC_DIR" ] || { echo "[hooks] 找不到 $SRC_DIR" >&2; exit 1; }
+mkdir -p "$DST_DIR"
+
+installed=0
+for src in "$SRC_DIR"/*; do
+  [ -f "$src" ] || continue
+  name="$(basename "$src")"
+  dst="$DST_DIR/$name"
+
+  if [ -e "$dst" ] && ! cmp -s "$src" "$dst"; then
+    if [ "$FORCE" != "--force" ]; then
+      bak="$dst.bak.$(date +%Y%m%d%H%M%S)"
+      cp "$dst" "$bak"
+      echo "[hooks] 已有不同的 $name，已备份到 $(basename "$bak")"
+    fi
+  fi
+
+  cp "$src" "$dst"
+  chmod 755 "$dst"
+  installed=$((installed + 1))
+  echo "[hooks] 已安装 $name"
+done
+
+echo "[hooks] 完成：$installed 个（验证：git commit 时先跑 run/aigen-gate --staged）"

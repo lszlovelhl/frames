@@ -17,6 +17,70 @@ from app import models as M
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------
+# 本地模型探活（真机事故 2026-12-11）
+# ai_providers 里登记了 ollama-local 的 qwen3.5:latest / qwen3:4b，但本机只装了
+# nomic-embed-text。选 paid_pro 时解析落到 ollama，请求发给一个不存在的模型，
+# 前端表现就是「任务卡在 running 不动」，日志里只有一条迟迟不返回的 HTTP。
+# 这里对「base_url 指向本机」的服务商做一次 /api/tags 探活，模型不在列表里就跳过；
+# 探活本身失败（服务没起）同样跳过 —— 反正发过去也不会成功。
+# 结果缓存 60s，避免每次 LLM 调用都打一次本地端口。
+_LOCAL_PROBE_TTL_SEC = 60.0
+_local_probe_cache: dict[str, tuple[float, set[str]]] = {}
+
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
+
+
+async def _local_model_available(base_url: str | None, model_id: str) -> bool:
+    """远程服务商直接放行；本机服务商要求模型确实在 /api/tags 里。"""
+    if not _is_local_base(base_url):
+        return True
+    tags = await _local_model_tags(str(base_url))
+    if not tags:
+        return False
+    mid = str(model_id)
+    if mid in tags:
+        return True
+    # ollama 的 tags 带 :latest 后缀，登记时常省略
+    return any(t.split(":")[0] == mid.split(":")[0] for t in tags)
+
+
+def _is_local_base(base_url: str | None) -> bool:
+    if not base_url:
+        return False
+    try:
+        host = httpx.URL(base_url).host
+    except Exception:  # noqa: BLE001 解析不了就当远程
+        return False
+    return (host or "") in _LOCAL_HOSTS
+
+
+async def _local_model_tags(base_url: str) -> set[str] | None:
+    """返回本机模型名集合；服务不可达返回 None。"""
+    import time as _time
+
+    key = base_url.rstrip("/")
+    hit = _local_probe_cache.get(key)
+    now = _time.monotonic()
+    if hit and now - hit[0] < _LOCAL_PROBE_TTL_SEC:
+        return hit[1]
+    try:
+        async with httpx.AsyncClient(timeout=2.5) as client:
+            resp = await client.get(key + "/api/tags")
+            resp.raise_for_status()
+            data = resp.json()
+        tags = {
+            str(m.get("name") or m.get("model") or "")
+            for m in (data.get("models") or [])
+            if isinstance(m, dict)
+        }
+        tags.discard("")
+    except Exception:  # noqa: BLE001 探活失败按不可用处理
+        logger.info("本机模型服务不可达：%s（本次跳过该服务商）", key)
+        return None
+    _local_probe_cache[key] = (now, tags)
+    return tags
+
+# ---------------------------------------------------------------
 # 预置服务商模板（OpenAI 兼容协议；模型/单价/充值链接为官方口径，供一键填入）
 # ---------------------------------------------------------------
 PROVIDER_TEMPLATES: dict[str, dict[str, Any]] = {
@@ -171,18 +235,25 @@ async def resolve_alias(
             (m for m in (p.models or []) if m.get("kind") == alias), None
         )
         if exact is not None:
-            return p.key, exact["id"], p.base_url
+            if await _local_model_available(p.base_url, exact["id"]):
+                return p.key, exact["id"], p.base_url
+            continue
         # kind=other 兜底（手动添加的任意模型）
         fallback = next(
             (m for m in (p.models or []) if m.get("kind") == "other"), None
         )
         if fallback is not None:
-            return p.key, fallback["id"], p.base_url
+            if await _local_model_available(p.base_url, fallback["id"]):
+                return p.key, fallback["id"], p.base_url
+            continue
     if prefer_provider:
         # 指定了 provider 但没匹配到 → 再全量找一次该 provider 首个模型
         p = await get_provider_by_key(db, prefer_provider)
         if p and p.api_key and p.models:
-            return p.key, p.models[0]["id"], p.base_url
+            first_id = str(p.models[0]["id"])
+            if await _local_model_available(p.base_url, first_id):
+                return p.key, first_id, p.base_url
+            logger.info("指定的服务商 %s 模型 %s 在本机不可用，返回空由上层兜底", p.key, first_id)
     return None
 
 

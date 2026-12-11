@@ -13,9 +13,10 @@ R3（时间自洽）在文档中的处置是"以原料为准**修正**后入库"
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
-from typing import Any, Iterable, Sequence
+from typing import Any
 
 from app.services.three_layer.thresholds import (
     DOWNGRADE_PENALTY,

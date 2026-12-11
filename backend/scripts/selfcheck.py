@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """frames selfcheck v0.1 — 启动前自检（阶段④）
 
 对齐 docs/11-local-packaging.md §7 检查清单与 §8④ 交付要求：

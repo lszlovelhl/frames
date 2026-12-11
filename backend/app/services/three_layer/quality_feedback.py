@@ -20,9 +20,10 @@ breakdown_jobs.evidence（已在 修复4 完成），本模块提供主流程侧
 from __future__ import annotations
 
 import logging
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as M

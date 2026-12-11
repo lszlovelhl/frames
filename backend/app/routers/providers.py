@@ -3,7 +3,7 @@
 前端「模型管理页」与「AI 用量页（服务商卡片 + 详情）」共用。
 """
 import logging
-from datetime import datetime, time, timedelta, timezone
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -38,7 +38,7 @@ class ProviderIn(BaseModel):
 def _local_day_range_utc() -> tuple:
     now_local = datetime.now(LOCAL_TZ)
     day_start_local = datetime.combine(now_local.date(), time.min, tzinfo=LOCAL_TZ)
-    start_utc = day_start_local.astimezone(timezone.utc)
+    start_utc = day_start_local.astimezone(UTC)
     return start_utc, start_utc + timedelta(days=1)
 
 
@@ -100,7 +100,6 @@ async def list_provider_cards(db: AsyncSession = Depends(get_session)):
         }
 
     items = []
-    from datetime import timezone as dt_tz
 
     for p in providers:
         # 带 key 且可接口查余额：余额缺失或超过 30 分钟未检查则顺带刷新（失败静默）
@@ -112,9 +111,9 @@ async def list_provider_cards(db: AsyncSession = Depends(get_session)):
             # SQLite 读回的 balance_checked_at 为 naive，须补 UTC 再相减（避免 aware-naive TypeError）
             checked = p.balance_checked_at
             if checked is not None and checked.tzinfo is None:
-                checked = checked.replace(tzinfo=dt_tz.utc)
+                checked = checked.replace(tzinfo=UTC)
             stale = checked is None or (
-                datetime.now(dt_tz.utc) - checked
+                datetime.now(UTC) - checked
             ).total_seconds() > 1800
             if stale:
                 try:
@@ -244,7 +243,7 @@ async def refresh_balance(key: str, db: AsyncSession = Depends(get_session)):
     if bal is None:
         raise HTTPException(status_code=502, detail=err or "余额查询失败")
     p.balance_cny = bal
-    p.balance_checked_at = datetime.now(timezone.utc)
+    p.balance_checked_at = datetime.now(UTC)
     p.balance_manual = False
     await db.commit()
     return {
@@ -270,7 +269,7 @@ async def set_manual_balance(
     except (TypeError, ValueError):
         raise HTTPException(status_code=422, detail="余额需为数字") from None
     p.balance_manual = True
-    p.balance_checked_at = datetime.now(timezone.utc)
+    p.balance_checked_at = datetime.now(UTC)
     await db.commit()
     await db.refresh(p)
     return svc.provider_public(p)

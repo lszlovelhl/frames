@@ -16,11 +16,10 @@ import os
 import uuid
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel
 from sqlalchemy import text as sa_text
 
 from app.db import AsyncSession, get_session
-from app.routers.chat import chat, ChatRequest
+from app.routers.chat import ChatRequest, chat
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["feishu_webhook"])

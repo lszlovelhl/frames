@@ -14,6 +14,10 @@ from pathlib import Path
 import pytest
 import yaml
 
+# replay_guard 是本机私有包（apt/pip 装不到），CI 与干净部署没有它。
+# 缺包时整份跳过，而不是让整套测试变红——集成点是否被破坏由本地跑。
+pytest.importorskip("replay_guard", reason="replay_guard 未安装（本机私有包），跳过回放契约测试")
+
 BACKEND = Path(__file__).resolve().parents[1]
 CONTRACT_PATH = BACKEND / "replay.contract.yaml"
 
@@ -36,8 +40,9 @@ def test_canonical_能吃Verdict对象():
     这是 frames 唯一特殊的集成点；走错分支会退化成 str(obj)，
     那样每次回放指纹都不一样。
     """
-    from app.services.three_layer.validate import Validator
     from replay_guard import canonical
+
+    from app.services.three_layer.validate import Validator
 
     v = Validator(duration_ms=0, raw_by_seq={}, raw_by_id={}, raw_chain=[], shot_descs=[], whitelists={})
     verdict = v.validate("lib_hook", {"code": "x"}, label="测试")
@@ -49,8 +54,9 @@ def test_canonical_能吃Verdict对象():
 
 def test_canonical_对Verdict稳定():
     """同一份 Verdict 两次规范化必须是同一指纹，否则基线全是假变化。"""
-    from app.services.three_layer.validate import Validator
     from replay_guard import canonical, fingerprint
+
+    from app.services.three_layer.validate import Validator
 
     def build():
         v = Validator(duration_ms=0, raw_by_seq={}, raw_by_id={}, raw_chain=[], shot_descs=[], whitelists={})

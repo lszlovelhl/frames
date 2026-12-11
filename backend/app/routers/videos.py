@@ -27,27 +27,23 @@ from app.db import get_session
 from app.media import platform as platform_mod
 from app.media.cleanup import POLICY_AUTO, cleanup_video
 from app.media.downloader import DownloadBlocked, download
-
-from app.services import breakdown_jobs
+from app.services import billing, breakdown_jobs, peer_compare
 from app.services.analysis import (
     active_job,
     analysis_result,
     create_job,
     latest_job,
     resumable_job,
-    run_three_layer_breakdown,
     set_progress,
 )
+from app.services.categorize import classify_category
+from app.services.media_prep import ensure_media
+from app.services.media_prep import work_dir_for as _work_dir_for
+from app.services.runtime_config import breakdown_alias
 from app.services.three_layer.quality_feedback import (
     collect_job_quality,
     quality_overview,
 )
-from app.services.categorize import classify_category
-from app.services import billing
-from app.services import peer_compare
-from app.services.media_prep import ensure_media, subtitle_for_breakdown
-from app.services.media_prep import work_dir_for as _work_dir_for
-from app.services.runtime_config import breakdown_alias
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["videos"])
@@ -471,7 +467,7 @@ async def video_detail_full(video_id: str, db: AsyncSession = Depends(get_sessio
 
     # 互动数据：自动刷新策略 —— 从未抓取 / 已超过 30 分钟未更新时真实抓取一次；
     # 其余读库（baseline 永不覆盖，diff 相对首轮展示）
-    from datetime import UTC, datetime, timedelta
+    from datetime import timedelta
 
     from app.services.stats_refresh import build_stats_view, refresh_video_public
 
@@ -621,9 +617,9 @@ async def similar_videos(
     基于 script 向量化后的余弦相似度，返回 top-K 相似视频。
     """
     from sqlalchemy import text
-    from app.services.embedding import search
 
-    video = await _video_or_404(db, video_id)
+
+    await _video_or_404(db, video_id)  # 只做存在性校验，后续按 video_id 查脚本
 
     # 找当前视频最新的 script
     row = (await db.execute(text(

@@ -23,7 +23,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models as M
 from app.services.prompt_store import load_active_prompt  # noqa: F401  (pipeline 反向复用)
-from app.services.structure_roles import build_roles, summarize as summarize_roles
+from app.services.structure_roles import build_roles
+from app.services.structure_roles import summarize as summarize_roles
 from app.services.zh import has_traditional, simplify_obj
 
 logger = logging.getLogger(__name__)
@@ -263,12 +264,15 @@ async def run_three_layer_breakdown(
         # 兜底：独立 SQL 直标 failed，杜绝 job 永久卡 running（前端轮询会一直挂着）
         try:
             async with db.bind.connect() as conn:
+                # Uuid 列落库是 32 位无横线 hex，text() 不做类型转换：传 str(uuid) 带横线
+                # 永远匹配不上，且不报错 —— 兜底会静默失效，job 照旧卡 running。
+                job_id_hex = job.id.hex if hasattr(job.id, "hex") else str(job.id)
                 await conn.execute(
                     text(
                         "UPDATE breakdown_jobs SET status='failed', stage='failed', pct=100, "
                         "failed_reason=:r, updated_at=CURRENT_TIMESTAMP WHERE id=:i"
                     ),
-                    {"r": "拆解证据写入失败（详见日志）", "i": str(job.id)},
+                    {"r": "拆解证据写入失败（详见日志）", "i": job_id_hex},
                 )
                 await conn.commit()
         except Exception:  # noqa: BLE001
@@ -292,8 +296,9 @@ async def run_two_layer_breakdown(
     - 旧：七层模型调用（L1→L2→L3→L4→L45→L5→L6），出错点多
     - 新：两次模型调用（L1 结构化 JSON + L2 Markdown 成稿）+ 一次 harness 后处理
     """
-    from app.services.two_layer.pipeline import run_pipeline
     from sqlalchemy import text as sql_text
+
+    from app.services.two_layer.pipeline import run_pipeline
 
     _vid = video.id
     _job_id = job.id
@@ -302,7 +307,6 @@ async def run_two_layer_breakdown(
         await set_progress(db, job, stage="two_l1", message="L1：出整体框架...", pct=30)
 
         duration_sec = video.duration_ms / 1000 if video.duration_ms else 100
-        vid_str = str(_vid)
 
         # 1. 先在异步 session 里把数据都查出来（避免线程池里查数据库导致锁冲突）
         # 从 raw_files.transcript 读转写数据（不是从 raw_transcript_sentence 表）
@@ -367,7 +371,11 @@ async def run_two_layer_breakdown(
                 break
 
         # 1. 创建 script_script 记录（先删旧的，因为 video_id 有 UNIQUE 约束）
-        await db.execute(sql_text("DELETE FROM script_script WHERE video_id = :vid"), {"vid": str(video.id)})
+        # 同上：裸 SQL 必须传无横线 hex，否则 DELETE 一行都删不掉且不报错。
+        video_id_hex = video.id.hex if hasattr(video.id, "hex") else str(video.id)
+        await db.execute(
+            sql_text("DELETE FROM script_script WHERE video_id = :vid"), {"vid": video_id_hex}
+        )
         
         script = M.ScriptScript(
             video_id=str(video.id),
@@ -433,7 +441,6 @@ async def run_two_layer_breakdown(
         # 4. 存 elements 到 lib 表
         for elem in l1_data.get("elements", []):
             elem_type = elem.get("type", "technique")
-            elem_id = uuid.uuid4().hex
             elem_name = elem.get("name", "")
             elem_formula = elem.get("formula", elem.get("example", ""))
 

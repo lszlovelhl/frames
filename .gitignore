@@ -60,3 +60,9 @@ tmp_ui_check/
 
 # 三层校验回放基线样本（本地产物，不入库）
 backend/.replay/
+
+# Claude Code 本地配置（ECC 项目级 skill）
+.claude/
+
+# 覆盖率数据库（二进制，每次跑测试都变，不入库）
+backend/.coverage

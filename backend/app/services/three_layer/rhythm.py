@@ -10,7 +10,8 @@
 """
 from __future__ import annotations
 
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 # ---------------- 节奏判定阈值（魔法数集中处，禁止散落硬编码） ----------------
 PAUSE_GAP_MS = 1500          # 相邻口播句间隔 ≥ 该值视为一次节奏转换（停顿切分信号）

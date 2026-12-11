@@ -3,7 +3,6 @@ import asyncio
 import base64
 import logging
 import uuid
-from pathlib import Path
 
 from app.media import cookies as cookie_store
 
@@ -176,7 +175,7 @@ async def start_qr_login(platform: str) -> dict:
             "status": "waiting",
         }
         
-    except Exception as e:
+    except Exception:
         logger.exception("启动扫码登录失败")
         if session.get("browser"):
             await session["browser"].close()
@@ -319,7 +318,7 @@ async def _check_login_status(session_id: str):
                             data = resp.json()
                             if data.get("code") == 0 and data.get("data", {}).get("isLogin"):
                                 login_success = True
-                    except:
+                    except Exception:  # noqa: BLE001
                         pass
             else:
                 # 抖音：不能只看cookie，要确认真的能拿到用户信息
@@ -333,7 +332,7 @@ async def _check_login_status(session_id: str):
                             # 必须真的拿到用户数据才算登录成功
                             if data.get("status_code") == 0 and data.get("user") and data["user"].get("nickname"):
                                 login_success = True
-                    except:
+                    except Exception:  # noqa: BLE001
                         pass
             
             if login_success:
@@ -352,7 +351,7 @@ async def _check_login_status(session_id: str):
         if session["status"] != "success":
             session["status"] = "expired"
             
-    except Exception as e:
+    except Exception:
         logger.exception("检查登录状态失败")
         session["status"] = "expired"
     finally:
@@ -362,7 +361,7 @@ async def _check_login_status(session_id: str):
                 await session["browser"].close()
             if session.get("pw"):
                 await session["pw"].stop()
-        except:
+        except Exception:  # noqa: BLE001
             pass
 
 

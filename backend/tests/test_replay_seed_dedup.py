@@ -13,10 +13,15 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 BACKEND = Path(__file__).resolve().parents[1]
 
 
 def _script():
+    # replay_baseline.py 模块级导入本机私有包 replay_guard，CI 没有它。
+    # 这里只测播种去重逻辑，缺包就整份跳过。
+    pytest.importorskip("replay_guard", reason="replay_guard 未安装（本机私有包），跳过播种回归")
     sys.path.insert(0, str(BACKEND / "scripts"))
     import replay_baseline as rb
 

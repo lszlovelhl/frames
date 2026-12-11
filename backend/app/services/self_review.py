@@ -15,7 +15,6 @@
 - 接入：拆解完成 mark_done 前异步调用，不阻塞队列
 """
 
-import asyncio
 import json
 import logging
 import re

@@ -10,8 +10,8 @@
 
 from __future__ import annotations
 
-import math
-from typing import Any, Iterable, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 SHAPES = ("单峰", "双峰", "递进上升", "波浪", "骤升缓降", "前高后低", "平缓")
 

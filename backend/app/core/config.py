@@ -22,7 +22,10 @@ DATABASE_URL = os.getenv("DATABASE_URL", _SQLITE_URL)
 PG_LEGACY_URL = "postgresql+asyncpg://zhuolittlelong@localhost:5432/frames_dev"
 
 # --- 本地媒体缓存（视频/音频/抽帧/BGM） ---
+# 必须建出来：StaticFiles 在目录缺失时直接抛 RuntimeError，新克隆的仓库
+# （或容器首次启动、data/ 没跟着分发）会在 import 阶段就崩，连 /api/health 都起不来。
 MEDIA_DIR = BACKEND_DIR / "data" / "media"
+MEDIA_DIR.mkdir(parents=True, exist_ok=True)
 
 # --- DeepSeek 模型网关 ---
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")

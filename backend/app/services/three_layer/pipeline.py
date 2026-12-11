@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,10 +24,10 @@ from app.services.three_layer import validate
 from app.services.three_layer.raw import load_raw_context, persist_raw_layer
 from app.services.three_layer.stages import (
     Progress,
-    _PipelineAbort,
     _abort_cleanup,
     _fmt_transcript,
     _looks_lyric,
+    _PipelineAbort,
     purge_three_layer,
     run_stage1_anchor,
     run_stage2_rhythm,
@@ -362,7 +363,8 @@ async def _run_three_layer_main(
         # 动态编排：L3 失败降级——整片作为单段继续跑，不中断全链路
         warnings.append("L3 段落切分失败，降级为整片单段")
         seg_rows = []
-        segment_of_line = lambda _seq: None  # type: ignore[misc]
+        def segment_of_line(_seq):  # noqa: ARG001 L3 失败后整片单段，句→段映射恒为空
+            return None
 
     # ---------- Stage 4: L4 逐句精修 & L4.5 完整成文 ----------
     sentence_rows, evidence_rows, turn_rows, full_script = await run_stage4_refine(
@@ -451,8 +453,14 @@ async def _run_three_layer_main(
             rule_soft[key] = rule_soft.get(key, 0) + 1
 
     # ---------- 七维结构化推导（纯函数，零新增 LLM 调用，结果落 evidence JSON） ----------
+    # 回放录制是可选旁路：replay_guard 是本机私有包，没装的环境（CI、干净部署）
+    # 不该因为缺它就让整条三层链路崩掉。
+    try:
+        from replay_guard import record as replay_record
+    except Exception:  # noqa: BLE001
+        replay_record = None
+
     from app.services.three_layer import completion, dimensions, quality_gate, rhythm
-    from replay_guard import record as replay_record
 
     seg_dicts = [
         {
@@ -572,18 +580,22 @@ async def _run_three_layer_main(
     # 旁路录制一份真实闸门样本（失败不阻塞，见 replay_guard 的录制约定）。
     # 目的：改动 quality_gate 阈值后，用历史真实 payload 回放比对，
     # 而不是靠"跑一次看看"判断影响面。
-    replay_record(
-        "gate",
-        gate_payload,
-        gate,
-        meta={
-            "label": f"闸门 {str(script.id)[:8]}",
-            "script_id": str(script.id),
-            "video_id": str(script.video_id or ""),
-            "source": "pipeline",
-        },
-        store=REPLAY_STORE,
-    )
+    if replay_record is not None:
+        try:
+            replay_record(
+                "gate",
+                gate_payload,
+                gate,
+                meta={
+                    "label": f"闸门 {str(script.id)[:8]}",
+                    "script_id": str(script.id),
+                    "video_id": str(script.video_id or ""),
+                    "source": "pipeline",
+                },
+                store=REPLAY_STORE,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("回放录制失败（不影响主流程）：%s", str(exc)[:200])
     if not gate["passed"]:
         warnings.append(
             f"质量门未通过（score={gate['score']}，问题 {len(gate['issues'])} 项），"

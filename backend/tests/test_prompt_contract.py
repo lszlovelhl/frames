@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import re
 
-from app.services.prompt_contract import BREAKDOWN_OUTPUT_CONTRACT, CREATION_OUTPUT_CONTRACT
 import app.services.three_layer.prompts as pkg
+from app.services.prompt_contract import BREAKDOWN_OUTPUT_CONTRACT, CREATION_OUTPUT_CONTRACT
 from app.services.three_layer.prompts.contract import (
     LAYER_ARRAY_KEYS,
     LAYER_CODES,

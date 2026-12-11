@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.services import structure_roles, viral_elements
+from app.services import viral_elements
 
 # 阶段顺序固定，输出稳定，便于前端并排渲染
 PHASES: tuple[str, ...] = ("开场", "展开", "转折", "高潮", "收束")

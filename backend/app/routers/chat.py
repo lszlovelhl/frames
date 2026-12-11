@@ -279,8 +279,9 @@ async def _handle_breakdown(db, url, session_id, message: str = "") -> tuple[str
     多步工作流（plan→act）：用户同时要求"拆解+写文案"时，
     挂文案待办，拆解完成后自动生成，不用再单独说一遍。
     """
-    from app.routers.videos import create_video
     from sqlalchemy import text as sa_text
+
+    from app.routers.videos import create_video
 
     if not url:
         return "发个视频链接给我，我帮你拆解。支持抖音/B站/YouTube。", {}
@@ -336,21 +337,27 @@ async def _handle_get_result(db, video_id) -> str:
         return "告诉我你想查哪个视频，发链接或者视频ID。"
 
     try:
+        # 入参既可能是 job id，也可能（更常见）是 video id / 抖音 32 位 hex，
+        # 而 SQLite 里 Uuid 列存的是不带横线的 32 位字符：统一按「去横线」比对，
+        # 否则用户发视频链接来查结果永远只会得到「没找到」。
+        key = str(video_id).replace("-", "").strip()
         row = (await db.execute(text(
-            "SELECT status, pct, message, script_id FROM breakdown_jobs WHERE id=:jid"
-        ), {"jid": video_id})).fetchone()
+            "SELECT status, pct, message, script_id FROM breakdown_jobs "
+            "WHERE REPLACE(id,'-','')=:jid OR REPLACE(video_id,'-','')=:jid "
+            "ORDER BY created_at DESC LIMIT 1"
+        ), {"jid": key})).fetchone()
         if not row:
             return "没找到这个拆解任务，确认一下 ID 对不对？"
 
         status, pct, msg, sid = row
         if status == "done":
             try:
-                sid_str = sid.hex if hasattr(sid, 'hex') else str(sid)
+                sid_str = (sid.hex if hasattr(sid, "hex") else str(sid)).replace("-", "")
                 script_row = (await db.execute(sa_text(
-                    "SELECT quality_score, core_idea FROM script_script WHERE id=:sid"
+                    "SELECT quality_score, core_idea FROM script_script WHERE REPLACE(id,'-','')=:sid"
                 ), {"sid": sid_str})).fetchone()
                 segments_row = (await db.execute(sa_text(
-                    "SELECT count(*) FROM script_segments WHERE script_id=:sid"
+                    "SELECT count(*) FROM script_segment WHERE REPLACE(script_id,'-','')=:sid"
                 ), {"sid": sid_str})).fetchone()
                 q = script_row[0] if script_row else 0
                 ci = script_row[1] if script_row else ""
@@ -358,8 +365,8 @@ async def _handle_get_result(db, video_id) -> str:
 
                 # 查前 3 个段落的概要
                 seg_rows = (await db.execute(sa_text(
-                    "SELECT start_ms, summary FROM script_segments "
-                    "WHERE script_id=:sid ORDER BY start_ms LIMIT 3"
+                    "SELECT start_ms, summary FROM script_segment "
+                    "WHERE REPLACE(script_id,'-','')=:sid ORDER BY start_ms LIMIT 3"
                 ), {"sid": sid_str})).fetchall()
 
                 seg_lines = []
@@ -368,10 +375,13 @@ async def _handle_get_result(db, video_id) -> str:
 
                 seg_text = "\n".join(seg_lines) if seg_lines else "  （暂无）"
 
-                # 查用户偏好
+                # 查用户偏好（本函数只拿到 video_id，没有 session 上下文：
+                # 按 last_job_id 反查最近一次的会话，取不到就当无偏好。原写法用了未定义的
+                # session_id，查结果走到这一步必然 NameError）
                 prefs_row = (await db.execute(sa_text(
-                    "SELECT preferences FROM chat_sessions WHERE id=:sid"
-                ), {"sid": session_id})).fetchone()
+                    "SELECT preferences FROM chat_sessions WHERE REPLACE(last_job_id,'-','')=:jid "
+                    "ORDER BY updated_at DESC LIMIT 1"
+                ), {"jid": video_id})).fetchone()
                 prefs = prefs_row[0] if prefs_row else ""
 
                 # 根据偏好调整结果展示
@@ -405,7 +415,7 @@ async def _handle_get_result(db, video_id) -> str:
                 sr_text = ""
                 try:
                     sr = (await db.execute(sa_text(
-                        "SELECT self_review FROM script_script WHERE id=:sid"
+                        "SELECT self_review FROM script_script WHERE REPLACE(id,'-','')=:sid"
                     ), {"sid": sid_str})).fetchone()
                     if sr and sr[0]:
                         import json as _json
@@ -428,6 +438,7 @@ async def _handle_get_result(db, video_id) -> str:
                     f"✅ 拆解完成！\n"
                     f"📊 质量分：{q} · 段落数：{seg_count}\n"
                     f"🎯 核心想法：{ci[:40]}...\n"
+                    f"\n📑 段落概要（前 3 段）：\n{seg_text}\n"
                     f"{highlight}"
                     f"{insight_text}"
                     f"{sr_text}"
@@ -493,13 +504,14 @@ async def _handle_remember(db, user_id, content, raw_message="") -> str:
         return "记住什么？比如：「记住我喜欢口播类视频」"
     try:
         from sqlalchemy import text as sa_text
+
         from app.services.memory_search import (
             bm25_score,
             find_pending_memory,
             find_similar_memory,
             reject_pending,
-            remember as remember_with_vec,
         )
+        from app.services.memory_search import remember as remember_with_vec
 
         # 纠正信号：用户明确推翻/改写旧记忆（"其实""不是…是…""改成""换成""纠正""错了"）
         correction_hints = ("其实", "不是", "改成", "改为", "换成", "纠正", "错了", "不对", "更新为", "重新")
@@ -900,7 +912,6 @@ async def chat(
 
     # 3.5 自动记忆：从用户消息中提取视频类型偏好
     try:
-        import re as _re
         types = ["口播", "剧情", "vlog", "测评", "教程", "带货", "美食", "旅行", "知识", "情感"]
         found = [t for t in types if t in message]
         if found and intent != "remember":
@@ -940,6 +951,7 @@ async def chat(
     # 4.5 记忆结晶（Auto-Dream）：异步后台跑，24 小时一次，不阻塞响应
     try:
         import asyncio
+
         from app.services.memory_dream import run_dream_background
         asyncio.create_task(run_dream_background())
         logger.info("已触发记忆结晶后台任务")
@@ -962,8 +974,9 @@ async def _handle_chat_stream(
 
     注入顺序与 ``_handle_chat`` 保持对等：记忆 → 会话回顾 → 历史拆解参考。
     """
-    import httpx
     import json as _json
+
+    import httpx
     try:
         async with httpx.AsyncClient() as client:
             ctx = f"\n我对用户的了解：{memories}" if memories else ""
@@ -1097,7 +1110,7 @@ async def delete_memory(
             "DELETE FROM lib_embedding WHERE target_table='user_memory' AND target_id=:mid"
         ), {"mid": mem_id})
         # 删记忆
-        res = await db.execute(sa_text(
+        await db.execute(sa_text(
             "DELETE FROM user_memory WHERE id=:mid AND user_id=:uid"
         ), {"mid": mem_id, "uid": me["id"]})
         await db.commit()
@@ -1239,7 +1252,7 @@ async def delete_session(
         await db.execute(sa_text(
             "DELETE FROM chat_messages WHERE session_id=:sid"
         ), {"sid": session_id})
-        res = await db.execute(sa_text(
+        await db.execute(sa_text(
             "DELETE FROM chat_sessions WHERE id=:sid AND user_id=:uid"
         ), {"sid": session_id, "uid": me["id"]})
         await db.commit()
@@ -1262,8 +1275,10 @@ async def fork_session(
     用于：对某条 AI 回复不满意，从它之后换个方向继续，原会话保留。
     返回 {session_id, messages}。
     """
+    import datetime as _dt
+    import uuid
+
     from sqlalchemy import text as sa_text
-    import uuid, datetime as _dt
 
     me = await _require_user(db, authorization)
     if not me:
@@ -1335,6 +1350,7 @@ async def chat_stream(
     其他意图（拆解/查结果/记忆等）整段返回。前端逐字渲染。
     """
     import uuid as _uuid
+
     from sqlalchemy import text as sa_text
 
     async def gen():
@@ -1485,4 +1501,4 @@ async def chat_stream(
     return StreamingResponse(gen(), media_type="text/event-stream")
 
 # 延迟导入避免循环依赖
-from app.routers.videos import VideoCreate
+from app.routers.videos import VideoCreate  # noqa: E402

@@ -30,3 +30,7 @@ playwright==1.64.0
 yt-dlp==2026.8.19
 pytest==9.1.1
 pytest-asyncio==1.4.0
+
+# lint / 覆盖率工具（2026-12-11 加）
+ruff==0.17.7
+pytest-cov==7.1.0

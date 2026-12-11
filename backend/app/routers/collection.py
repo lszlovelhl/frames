@@ -1,15 +1,17 @@
 """自动采集配置与热榜管理"""
 import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc, text as sql_text
 
 from app.db import get_session
-from app.models import DailyHotlist, CollectionConfig
+from app.models import CollectionConfig, DailyHotlist
+from app.services import qr_login
 from app.services.hotlist import fetch_bilibili_hotlist, fetch_douyin_hotlist, save_hotlist_to_db
 from app.services.hotlist_ai import analyze_hotlist
-from app.services import qr_login
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/collection", tags=["采集配置"])
@@ -181,8 +183,8 @@ async def manual_search(payload: dict):
     
     limit = min(int(payload.get("limit", 10)), 30)
     
-    from app.services.hotlist import search_bilibili_videos, search_douyin_videos
     from app.services.collection_scheduler import add_video_to_queue
+    from app.services.hotlist import search_bilibili_videos, search_douyin_videos
     
     added = {"bilibili": 0, "douyin": 0}
     

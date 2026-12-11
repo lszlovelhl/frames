@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """帧间（Frames）跨平台启动器 — 纯标准库实现
 
 像用 app 一样启动：双击 `run/启动帧间.command`（macOS）或 `run/启动帧间.bat`（Windows），
@@ -34,7 +33,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 VERSION = "1.0"
@@ -154,7 +153,7 @@ def write_meta(pid: int, port: int) -> None:
                 "pid": pid,
                 "port": port,
                 "python": find_python(),
-                "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
                 "log": str(log_file),
             },
             ensure_ascii=False,
