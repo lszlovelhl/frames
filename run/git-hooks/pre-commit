@@ -1,0 +1,14 @@
+#!/bin/sh
+# AI 改代码的合入闸门 — 见 backend/scripts/aigen_gate.py、run/aigen-gate
+# FAIL 阻断提交；WARN 只提示。临时跳过：git commit --no-verify
+REPO="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+GATE="$REPO/run/aigen-gate"
+[ -x "$GATE" ] || exit 0
+
+"$GATE" --staged
+rc=$?
+case "$rc" in
+  0) exit 0 ;;
+  1) echo "[aigen-gate] 只有 WARN，已放行 —— 确认过再提交。" >&2; exit 0 ;;
+  *) echo "[aigen-gate] 有 FAIL，已拦下。改完再提交，或 git commit --no-verify 跳过。" >&2; exit 1 ;;
+esac
