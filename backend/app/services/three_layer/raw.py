@@ -241,10 +241,18 @@ async def persist_raw_layer(
                 }
             )
     raw_sentences: list[M.RawTranscriptSentence] = []
-    for item in sentences:
+    # 落库就按时间顺序编 seq：转写入库顺序不是时间顺序时会污染所有按 seq 读原始句的地方
+    # （真机：某片 10 句里 12 个 start_ms 逆序对，同一 start_ms=0 出现两次）。
+    for i, item in enumerate(
+        sorted(
+            sentences,
+            key=lambda x: (int(x.get("start_ms") or 0), int(x.get("seq") or 0)),
+        ),
+        start=1,
+    ):
         row = M.RawTranscriptSentence(
             video_id=video.id,
-            seq=int(item["seq"]),
+            seq=i,
             start_ms=int(item["start_ms"]),
             end_ms=int(item["end_ms"]),
             text=str(item["text"]),
