@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import subprocess
@@ -271,11 +272,23 @@ def check_dep(f, n, t, dists, locals_, stdlib):
     return None
 
 
+def replay_available():
+    """回放工具链是否可用（replay_guard 是本机私有包，CI/干净环境没有）。"""
+    try:
+        return importlib.util.find_spec("replay_guard") is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def check_replay(files):
     hit = sorted({f for f in files if REPLAY_TARGETS.search(f)})
-    if hit:
-        return FAIL, "动了规则/阈值文件：" + "、".join(hit) + " → 先跑 .venv/bin/python scripts/replay_baseline.py check"
-    return None
+    if not hit:
+        return None
+    head = "动了规则/阈值文件：" + "、".join(hit)
+    if not replay_available():
+        # 判不了的事不能判死：缺包环境下给 WARN，把"必须补跑回放"留在可见处。
+        return WARN, head + "（本环境无 replay_guard，回放比对需在有包的环境补跑 scripts/replay_baseline.py check）"
+    return FAIL, head + " → 先跑 .venv/bin/python scripts/replay_baseline.py check"
 
 
 def uuid_window_pass(changes):

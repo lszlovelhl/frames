@@ -124,3 +124,26 @@ def test_undeclared_import_warns():
 
 def test_stdlib_import_is_ok():
     assert gate.check_dep("app/x.py", 1, "import json", set(), {"app"}, {"json"}) is None
+
+
+# ---------- 回放闸门：判不了的不能判死 ----------
+
+
+def test_replay_rule_fails_when_package_available(monkeypatch):
+    """有 replay_guard 的环境：动了阈值文件必须拦，要求先跑回放比对。"""
+    monkeypatch.setattr(gate, "replay_available", lambda: True)
+    r = gate.check_replay(["backend/app/services/three_layer/validate.py"])
+    assert r and r[0] == gate.FAIL
+    assert "replay_baseline.py check" in r[1]
+
+
+def test_replay_rule_warns_when_package_missing(monkeypatch):
+    """CI / 干净环境没有本机私有包：降级为 WARN 并留下补跑要求，不阻断合并。"""
+    monkeypatch.setattr(gate, "replay_available", lambda: False)
+    r = gate.check_replay(["backend/app/services/three_layer/validate.py"])
+    assert r and r[0] == gate.WARN
+    assert "replay_guard" in r[1]
+
+
+def test_replay_rule_ignores_unrelated_files():
+    assert gate.check_replay(["backend/app/routers/videos.py"]) is None
