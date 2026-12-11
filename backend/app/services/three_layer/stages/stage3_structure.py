@@ -628,10 +628,17 @@ async def run_stage3_structure(
     if len(seg_rows) < L3_SEGMENT_MIN:
         warnings.append(f"L3 落库段数 {len(seg_rows)} 低于契约下限 {L3_SEGMENT_MIN}")
 
-    # 防御：按 start_ms 排序后重新编号 seq，彻底避免 LLM 返回重复 seq 导致 UNIQUE 冲突
+    # 防御：按 start_ms 排序后重新编号 seq，彻底避免 LLM 返回重复 seq 导致 UNIQUE 冲突。
+    # 排序后同样必须两段式重编号：先写负值 flush，再写正序 flush，否则内存 seq 与库不一致，
+    # 后续 flush 时 (script_id, seq) 瞬时重复会撞 UNIQUE（真机复现）。
     seg_rows.sort(key=lambda r: r.start_ms)
     for _i, _row in enumerate(seg_rows, start=1):
+        _row.seq = -(_i + 1000)
+    await db.flush()
+    for _i, _row in enumerate(seg_rows, start=1):
         _row.seq = _i
+    await db.flush()
+    await db.commit()
 
     def segment_of_line(seq: int) -> M.ScriptSegment | None:
         for seg in seg_rows:

@@ -40,6 +40,7 @@ from app.services.runtime_config import breakdown_alias
 logger = logging.getLogger(__name__)
 
 CONCURRENCY = 1
+POSTPROCESS_TIMEOUT_SEC = 90
 STAGE_LABELS = {
     "download": "下载原片",
     "transcribe": "语音转写",
@@ -589,7 +590,21 @@ async def process(job_id: str) -> None:
             await db.commit()
 
             # 后处理：向量化 + 飞书通知 + 主动推荐（失败不影响主流程）
-            await _postprocess(db, job, video, result)
+            # 用独立超时兜住后处理：embedding/飞书/推荐任一环节卡死也不能拖住 job 终态。
+            try:
+                await asyncio.wait_for(
+                    _postprocess(db, job, video, result),
+                    timeout=POSTPROCESS_TIMEOUT_SEC,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "后处理超时（>%ss），跳过向量化/通知/推荐：job=%s",
+                    POSTPROCESS_TIMEOUT_SEC, job_id,
+                )
+                await db.rollback()
+            except Exception:  # noqa: BLE001 后处理失败绝不影响 job 终态
+                logger.warning("后处理异常（不影响主流程）：job=%s", job_id, exc_info=True)
+                await db.rollback()
 
             if job.status == "done":
                 try:
