@@ -51,6 +51,10 @@ def _order_and_retime_segments(seg_rows: list[Any], sentences: list[dict[str, An
     sent_by_seq = {int(s.get("seq") or 0): s for s in sentences}
     retimed = 0
     for row in seg_rows:
+        # 纯画面段没有口播句覆盖，start/end_sentence_seq 只是复用上一段的结束序号
+        # 占位（列非空约束）。按句子重算会把它压成那一句的时间，画面段的时间轴就没了。
+        if getattr(row, "_vision_only", False):
+            continue
         lo = int(row.start_sentence_seq or 0)
         hi = int(row.end_sentence_seq or 0)
         members = [sent_by_seq[q] for q in range(lo, hi + 1) if q in sent_by_seq]
@@ -320,6 +324,13 @@ async def run_stage3_structure(
     # 结果库里每段都变成「干货」，下游报告讲不出结构。
     _model_broken = (len(_ordered) >= 3 and _valid < 2) or not _ordered
     _need_patch = bool(_uncovered) or _pause_inside
+    if bgm_ambience:
+        # 画面场景分段（BGM/氛围型）本来就没有口播行锚点：它的 segments_json 里
+        # line_from/line_to 全为空是设计如此，不是「模型分段不可用」。
+        # 以前这里没排除，场景段会被当成「无行号」整体重建；而 BGM 型句子层已置空，
+        # 重建结果为空 → L3 全部丢弃 → 整片退化为单段，画面结构全没了。
+        _model_broken = False
+        _need_patch = False
 
     _global_int = [
         float(s["emotion_intensity"])
@@ -410,10 +421,12 @@ async def run_stage3_structure(
             warnings.append(f"L3 局部修补：补入 {_inserted} 个遗漏段")
 
     # --- L3b：段落内容扩写（轻量文案补全，固定免费档 flash，不走 pro） ---
+    # 画面场景段的 purpose/summary 是确定性生成的（场景序 + 主体 + 动作），
+    # 没有台词可依据，交给模型只会凭空编场景，所以 BGM/氛围型直接跳过扩写。
     await report("L3", 65, "三层链路 · L3b 段落内容扩写…")
     l3b_quality = {"expanded": 0, "failed": 0}
     quality["L3b"] = l3b_quality
-    for _seg in segments_json:
+    for _seg in ([] if bgm_ambience else segments_json):
         try:
             _p = str(_seg.get("purpose") or "")
             _s = str(_seg.get("summary") or "")
@@ -493,6 +506,8 @@ async def run_stage3_structure(
                 payoff_point=1 if item.get("payoff_point") else 0,
                 emotion_peak=_clamp_intensity(item.get("emotion_level")),
             )
+            # 标记为纯画面段：段序与时间来自画面/时间锚点，不参与按口播句重算。
+            setattr(row, "_vision_only", True)
             v = validator.validate(
                 "script_segment",
                 {
@@ -611,6 +626,7 @@ async def run_stage3_structure(
                     payoff_point=0,
                     emotion_peak=last.emotion_peak,
                 )
+                setattr(row, "_vision_only", True)  # 纯画面段，不参与按口播句重算
                 db.add(row)
                 seg_rows.append(row)
                 warnings.append(
@@ -652,7 +668,14 @@ async def run_stage3_structure(
     # --- BGM/氛围型 harness 峰值修复 ---
     if bgm_ambience and curve is not None and curve.intensity_series:
         _pts = curve.intensity_series
-        if _pts and isinstance(_pts[0], str):
+        # 历史数据里这个 JSON 列有两种存法：正常的 [[t,v],...]，和「整串被塞进数组第一项」。
+        # 以前只处理后者，遇到整串 JSON 会把 "[" 当元素去解析失败，峰值修复静默变成空转。
+        if isinstance(_pts, str):
+            try:
+                _pts = json.loads(_pts)
+            except Exception:
+                _pts = []
+        elif _pts and isinstance(_pts[0], str):
             try:
                 _pts = json.loads(_pts[0])
             except Exception:
