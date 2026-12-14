@@ -2,10 +2,25 @@
 // 同源相对路径：生产（后端 serve dist）与多端部署下无 CORS 问题
 export const BASE = "";
 
+/** 带上登录态：标注要记录是谁打的点，否则全记成 anonymous。 */
+function authHeader(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem("frames_auth_v1");
+    const token = raw ? (JSON.parse(raw) as { token?: string }).token : "";
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(`${BASE}${path}`, {
-    headers: { "Content-Type": "application/json" },
     ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...authHeader(),
+      ...(init?.headers as Record<string, string> | undefined),
+    },
   });
   if (!resp.ok) {
     const body = await resp.json().catch(() => null);
@@ -138,6 +153,30 @@ export interface PeerCompareResult {
   }>;
   suggestions: Array<{ dimension: string; action: string; why: string }>;
   compliance: { mode: string; note: string };
+}
+
+export interface AnnotationItem {
+  id: string;
+  kind: string;
+  t_ms: number;
+  note: string | null;
+  annotator: string;
+  created_at: string | null;
+}
+
+export interface AnnotationsResult {
+  items: AnnotationItem[];
+  duration_ms: number;
+  /** 这条片子有没有段落结构；没有就定位不出回看窗口 */
+  has_structure: boolean;
+  segments: number;
+  stats: {
+    count: number;
+    by_kind: Record<string, number>;
+    enough_for_eval: boolean;
+    first_ms: number | null;
+    last_ms: number | null;
+  };
 }
 
 export interface ZoomWindowItem {
@@ -667,6 +706,16 @@ export const api = {
     request<PeerCompareResult>(
       `/api/analyses/${analysisId}/compare?peer=${encodeURIComponent(peerId)}`,
     ),
+  /** 人工基准标注：钩子/转折/高潮/落点，供回看窗口算命中率 */
+  listAnnotations: (analysisId: string) =>
+    request<AnnotationsResult>(`/api/analyses/${analysisId}/annotations`),
+  addAnnotation: (analysisId: string, body: { kind: string; t_ms: number; note?: string }) =>
+    request<{ id: string; kind: string; t_ms: number; duplicated: boolean }>(
+      `/api/analyses/${analysisId}/annotations`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  deleteAnnotation: (annotationId: string) =>
+    request<{ ok: boolean }>(`/api/annotations/${annotationId}`, { method: "DELETE" }),
   /** 建议回看窗口：纯规则定位值得看画面的几秒，零模型调用 */
   zoomWindows: (analysisId: string, maxWindows = 5) =>
     request<ZoomWindowsResult>(

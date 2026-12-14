@@ -1248,3 +1248,39 @@ class CollectionConfig(TimestampMixin, Base):
     interval_minutes: Mapped[int] = mapped_column(Integer, default=60)  # 采集间隔（分钟）
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EvalAnnotation(CreatedAtMixin, Base):
+    """人工基准标注：标"第几秒是钩子/转折/高潮"，用来给回看窗口算命中率。
+
+    这是唯一的人类真值来源。只有它存在，``zoom_windows`` 的"选得准不准"才有分母；
+    没有标注时，任何窗口都只能自证。
+
+    约定：
+    - ``kind`` 只收四种结构角色，``其他`` 给"这里明显有问题但归类不了"留口子；
+    - ``t_ms`` 是**时刻**不是区间，命中判定用容差（默认 ±3s）；
+    - 同一 (analysis, kind, t_ms) 唯一，双击不会造出两条。
+    """
+
+    __tablename__ = "eval_annotation"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    analysis_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("breakdown_jobs.id", ondelete="CASCADE"), index=True
+    )
+    video_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("videos.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16))
+    t_ms: Mapped[int] = mapped_column(Integer)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    annotator: Mapped[str] = mapped_column(String(64))
+
+    __table_args__ = (
+        UniqueConstraint("analysis_id", "kind", "t_ms", name="uq_eval_annotation_point"),
+        CheckConstraint(
+            "kind IN ('钩子','转折','高潮','落点','其他')",
+            name="ck_eval_annotation_kind",
+        ),
+        Index("ix_eval_annotation_analysis_kind", "analysis_id", "kind"),
+    )

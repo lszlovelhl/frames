@@ -21,6 +21,7 @@ from app.core.config import MEDIA_DIR
 from app.db import engine
 from app.media import cookies
 from app.routers import ai as ai_router
+from app.routers import annotations as annotations_router
 from app.routers import auth as auth_router
 from app.routers import billing as billing_router
 from app.routers import breakdown_search as breakdown_search_router
@@ -174,6 +175,7 @@ app.add_middleware(
 )
 
 app.include_router(ai_router.router)
+app.include_router(annotations_router.router)
 app.include_router(auth_router.router)
 app.include_router(chat_router.router)
 app.include_router(feishu_webhook_router.router)

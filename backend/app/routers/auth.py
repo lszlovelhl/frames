@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import logging
+import os
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +31,13 @@ async def register(
     req: RegisterRequest,
     db: AsyncSession = Depends(get_session),
 ):
+    # 公网暴露时不能让人随便注册：注册后能触发拆解，直接烧 API 额度。
+    # 默认关闭，需要开时显式设置 FRAMES_SIGNUP=open（本地开发用）。
+    if os.getenv("FRAMES_SIGNUP", "closed").lower() != "open":
+        raise HTTPException(
+            status_code=403,
+            detail="当前未开放注册，请向管理员要测试账号",
+        )
     return await auth_service.register(db, req.username, req.password, req.display_name)
 
 
