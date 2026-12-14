@@ -9,8 +9,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping, Sequence
 from statistics import mean
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any
 
 KINDS: tuple[str, ...] = ("钩子", "转折", "高潮", "落点", "其他")
 

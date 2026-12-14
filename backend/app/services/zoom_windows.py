@@ -15,8 +15,9 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any
 
 # 默认预算：一条视频最多回看 5 个窗口、60 帧
 MAX_WINDOWS = 5
