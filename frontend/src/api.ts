@@ -774,6 +774,19 @@ export interface QualityOverviewItem {
   overall: { score: number; draft: boolean; checked: number } | null;
 }
 
+export interface QrLoginState {
+  session_id: string;
+  status: string;
+  phase?: "qr" | "scanned" | "verify" | "success" | "expired";
+  hint?: string;
+  verify_kind?: "sms" | "slider" | "unknown" | null;
+  headed?: boolean;
+  escalated?: boolean;
+  platform?: string;
+  qr_image?: string;
+  save_login_clicked?: boolean | null;
+}
+
 export const api = {
   health: () => request<{ database: string }>("/api/health/db"),
   models: () => request<{ items: AiModelInfo[]; configured: boolean }>("/api/ai/models"),
@@ -911,12 +924,30 @@ export const api = {
   clearPlatformCookies: (platform: string) =>
     request<{ ok: boolean } & PlatformStatus>(`/api/platforms/${platform}/cookies`, { method: "DELETE" }),
   platformLoginUrl: (platform: string) => request<{ platform: string; login_url: string; label: string }>(`/api/platforms/${platform}/login-url`),
-  startQrLogin: (platform: string, headed = false) =>
-    request<{ session_id: string; qr_image: string; status: string }>(
+  escalateQrLogin: (sessionId: string) =>
+    request<{ ok: boolean; message: string }>(`/api/collection/qr-login/escalate/${sessionId}`, {
+      method: "POST",
+    }),
+  startQrLogin: (platform: string, headed = true) =>
+    request<QrLoginState>(
       `/api/collection/qr-login/start/${platform}${headed ? "?headed=true" : ""}`,
       { method: "POST" },
     ),
-  getQrLoginStatus: (sessionId: string) => request<{ session_id: string; status: string; platform: string; qr_image?: string }>(`/api/collection/qr-login/status/${sessionId}`),
+  getQrLoginStatus: (sessionId: string) =>
+    request<QrLoginState>(`/api/collection/qr-login/status/${sessionId}`),
+  startManualLogin: (platform: string) =>
+    request<{ ok: boolean; session_id: string; platform: string; message: string; profile: string }>(
+      `/api/collection/login-headed/start/${platform}`,
+      { method: "POST" },
+    ),
+  getManualLoginStatus: (sessionId: string) =>
+    request<{ status: string; logged_in: boolean; saved: boolean; message: string }>(
+      `/api/collection/login-headed/status/${sessionId}`,
+    ),
+  saveManualLogin: (sessionId: string) =>
+    request<{ ok: boolean; message: string }>(`/api/collection/login-headed/save/${sessionId}`, { method: "POST" }),
+  closeManualLogin: (sessionId: string) =>
+    request<{ ok: boolean; message: string }>(`/api/collection/login-headed/close/${sessionId}`, { method: "POST" }),
   manualSearch: (keyword: string, limit: number = 10) => request<{ ok: boolean; keyword: string; added: { bilibili: number; douyin: number }; total: number; message: string }>("/api/collection/search", {
     method: "POST",
     body: JSON.stringify({ keyword, limit }),

@@ -612,7 +612,7 @@ async def test_check_douyin_verify_sms_detected(monkeypatch):
 
     await qr_login._check_login_status("s1")
 
-    assert session["get"] if False else session["phase"] in ("verify", "expired")
+    assert session["phase"] in ("verify", "expired")
     assert session.get("verify_kind") == "sms"
 
 
@@ -883,3 +883,144 @@ async def test_check_douyin_refresh_prefers_dialog(monkeypatch):
 
     assert session["qr_image"] == data_url(b"REFRESH_DIALOG")
 
+
+
+# ---------- 持久窗口手动登录 ----------
+
+
+class FakePersistentContext:
+    def __init__(self, *, pages=None, cookies=None, logged_in=True):
+        self.pages = pages if pages is not None else []
+        if cookies is None:
+            cookies = [{"name": "sessionid", "value": "x", "domain": ".douyin.com"}]
+        self._cookies = cookies
+        self.logged_in = logged_in
+        self.closed = False
+
+    async def add_init_script(self, *a, **k):
+        return None
+
+    async def cookies(self):
+        return self._cookies
+
+    async def close(self):
+        self.closed = True
+
+
+class FakePersistentPW:
+    def __init__(self, context):
+        self.context = context
+        self.stopped = False
+        self.launch_kw = None
+
+    class _Chromium:
+        def __init__(self, outer):
+            self.outer = outer
+
+        async def launch_persistent_context(self, **kw):
+            self.outer.launch_kw = kw
+            return self.outer.context
+
+    @property
+    def chromium(self):
+        return FakePersistentPW._Chromium(self)
+
+    async def stop(self):
+        self.stopped = True
+
+
+def install_persistent(monkeypatch, context):
+    pw = FakePersistentPW(context)
+
+    class _Mgr:
+        async def start(self):
+            return pw
+
+    monkeypatch.setattr(qr_login, "async_playwright", lambda: _Mgr(), raising=False)
+    import playwright.async_api as api_mod
+
+    monkeypatch.setattr(api_mod, "async_playwright", lambda: _Mgr(), raising=False)
+    return pw
+
+
+async def test_start_manual_login_uses_persistent_headed_profile(monkeypatch):
+    context = FakePersistentContext(pages=[FakePage()])
+    pw = install_persistent(monkeypatch, context)
+    saved = {}
+
+    def fake_save(platform, text):
+        saved["platform"] = platform
+        saved["text"] = text
+        return {}
+
+    monkeypatch.setattr(qr_login.cookie_store, "save_cookies", fake_save)
+    monkeypatch.setattr(qr_login.asyncio, "create_task", lambda coro: coro.close())
+
+    out = await qr_login.start_manual_login("douyin")
+
+    assert out["ok"] is True
+    assert pw.launch_kw["headless"] is False
+    assert pw.launch_kw["user_data_dir"].endswith("browser-profiles/douyin")
+    session = qr_login._manual_sessions[out["session_id"]]
+    assert session["status"] == "waiting"
+    assert session["profile"].endswith("douyin")
+    saved.clear()
+
+
+async def test_save_manual_login_writes_cookie_and_closes(monkeypatch):
+    context = FakePersistentContext(pages=[FakePage()])
+    pw = install_persistent(monkeypatch, context)
+    captured = {}
+
+    def fake_save(platform, text):
+        captured["platform"] = platform
+        captured["text"] = text
+        return {}
+
+    monkeypatch.setattr(qr_login.cookie_store, "save_cookies", fake_save)
+    monkeypatch.setattr(qr_login.asyncio, "create_task", lambda coro: coro.close())
+    out = await qr_login.start_manual_login("douyin")
+
+    result = await qr_login.save_manual_login(out["session_id"])
+
+    assert result["ok"] is True
+    assert captured["platform"] == "douyin"
+    assert "sessionid" in captured["text"]
+    assert context.closed is True
+    assert pw.stopped is True
+    assert out["session_id"] not in qr_login._manual_sessions
+
+
+async def test_save_manual_login_without_cookie_reports_error(monkeypatch):
+    context = FakePersistentContext(pages=[FakePage()], cookies=[])
+    install_persistent(monkeypatch, context)
+    monkeypatch.setattr(qr_login.asyncio, "create_task", lambda coro: coro.close())
+    out = await qr_login.start_manual_login("douyin")
+
+    result = await qr_login.save_manual_login(out["session_id"], close=False)
+
+    assert result["ok"] is False
+    assert "cookie" in result["message"]
+
+
+async def test_watch_manual_login_marks_saved(monkeypatch):
+    context = FakePersistentContext(pages=[FakePage()])
+    install_persistent(monkeypatch, context)
+    monkeypatch.setattr(qr_login.cookie_store, "save_cookies", lambda p, t: {})
+    monkeypatch.setattr(qr_login.asyncio, "create_task", lambda coro: coro.close())
+    out = await qr_login.start_manual_login("douyin")
+    session = qr_login._manual_sessions[out["session_id"]]
+
+    async def fake_logged_in(platform, ctx):
+        return True
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(qr_login, "_manual_logged_in", fake_logged_in)
+    monkeypatch.setattr(qr_login.asyncio, "sleep", no_sleep)
+
+    await qr_login._watch_manual_login(out["session_id"], limit_seconds=3)
+
+    assert session["saved"] is True
+    assert session["status"] == "success"

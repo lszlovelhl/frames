@@ -27,6 +27,19 @@ export default function AccountsView() {
     sessionId: string;
     qrImage: string;
     status: string;
+    phase?: string;
+    hint?: string;
+    verifyKind?: string | null;
+    headed?: boolean;
+  } | null>(null);
+  const [escalating, setEscalating] = useState(false);
+  // 手动登录（持久窗口）：扫码→确认→辅助验证→记住登录 全在人手里
+  const [manual, setManual] = useState<{
+    sessionId: string;
+    platform: PlatformStatus;
+    status: string;
+    message: string;
+    saved: boolean;
   } | null>(null);
   const [verifyCode, setVerifyCode] = useState("");
 
@@ -77,16 +90,58 @@ export default function AccountsView() {
     }
   }
 
+  // 手动登录：持久窗口，人把辅助验证走完
+  async function startManualLogin(p: PlatformStatus) {
+    setError("");
+    try {
+      const r = await api.startManualLogin(p.platform);
+      if (!r.ok) {
+        setError(r.message || "打开窗口失败");
+        return;
+      }
+      setManual({ sessionId: r.session_id, platform: p, status: "waiting", message: r.message, saved: false });
+      pollManualLogin(r.session_id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function pollManualLogin(sessionId: string) {
+    const interval = setInterval(async () => {
+      try {
+        const st = await api.getManualLoginStatus(sessionId);
+        setManual((prev) => {
+          if (!prev || prev.sessionId !== sessionId) {
+            clearInterval(interval);
+            return prev;
+          }
+          return { ...prev, status: st.status, message: st.message, saved: st.saved };
+        });
+        if (st.saved || st.status === "expired" || st.status === "error") {
+          clearInterval(interval);
+          if (st.saved) await load();
+        }
+      } catch {
+        clearInterval(interval);
+      }
+    }, 2000);
+  }
+
   // 扫码登录
   async function startQrLogin(p: PlatformStatus, headed = false) {
     setError("");
     try {
       const result = await api.startQrLogin(p.platform, headed);
+      // headed 默认 true：本机会弹出一个 Chrome 窗口，辅助验证要在那个窗口里做
       setQrLogin({
         platform: p,
         sessionId: result.session_id,
-        qrImage: result.qr_image,
+        qrImage: result.qr_image ?? "",
         status: result.status,
+        phase: result.phase ?? "qr",
+        hint: result.hint ?? "",
+        verifyKind: result.verify_kind ?? null,
+        headed: result.headed ?? headed,
       });
       // 启动轮询
       pollQrLogin(result.session_id);
@@ -107,6 +162,10 @@ export default function AccountsView() {
           return {
             ...prev,
             status: status.status,
+            phase: status.phase ?? prev.phase,
+            hint: status.hint ?? prev.hint,
+            verifyKind: status.verify_kind ?? prev.verifyKind,
+            headed: status.headed ?? prev.headed,
             qrImage: status.qr_image || prev.qrImage,
           };
         });
@@ -185,12 +244,12 @@ export default function AccountsView() {
                       📱 扫码登录
                     </button>
                     <button
-                      onClick={() => startQrLogin(p, true)}
-                      title="在本机拉起有头浏览器窗口，直接在窗口里扫码/输验证码"
-                      className="rounded-lg bg-[var(--bg-hover)] px-2.5 py-1.5 text-xs text-[var(--text-2)] hover:bg-[var(--bg-active)] disabled:opacity-50"
-                      disabled={busy === `qr:${p.platform}`}
+                      onClick={() => startManualLogin(p)}
+                      title="在本机拉起一个常驻 Chrome 窗口，扫码、辅助验证、记住登录都在窗口里做完，登录态自动保存"
+                      className="rounded-lg bg-sky-400/15 px-2.5 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-400/25 disabled:opacity-50"
+                      disabled={busy === `manual:${p.platform}`}
                     >
-                      🖥 窗口登录
+                      🖥 手动登录
                     </button>
                     <button
                       onClick={() => openLogin(p)}
@@ -259,6 +318,66 @@ export default function AccountsView() {
         </div>
       )}
 
+      {/* 手动登录弹窗（持久窗口） */}
+      {manual && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[var(--separator-soft)] bg-[var(--bg-elevated)] p-5">
+            <h3 className="text-base font-medium text-[var(--text-1)]">手动登录 {manual.platform.label}</h3>
+            <p className="mt-1 text-xs text-[var(--text-3)]">
+              本机已弹出一个 Chrome 窗口，按下面顺序走完，登进去就自动保存登录态。
+            </p>
+            <ol className="mt-4 space-y-2 text-xs leading-relaxed text-[var(--text-2)]">
+              <li>1. 用手机 App 扫窗口里的二维码</li>
+              <li>2. 手机上点「确认登录」</li>
+              <li>3. 窗口里弹出辅助验证时，拖滑块或填短信码（这一步只能人手做）</li>
+              <li>4. 弹「是否记住登录」选「是」</li>
+            </ol>
+            <div className={`mt-4 rounded-lg px-3 py-2 text-xs ${
+              manual.saved
+                ? "bg-emerald-400/10 text-emerald-300"
+                : manual.status === "expired" || manual.status === "error"
+                ? "bg-rose-400/10 text-rose-300"
+                : "bg-[var(--bg-hover)] text-[var(--text-2)]"
+            }`}>
+              {manual.saved ? "✅ 登录态已保存" : manual.message || "等待窗口登录…"}
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                onClick={async () => {
+                  if (!manual) return;
+                  try {
+                    await api.closeManualLogin(manual.sessionId);
+                  } catch {
+                    /* 关窗口失败不影响 */
+                  }
+                  setManual(null);
+                }}
+                className="rounded-lg bg-[var(--bg-hover)] px-3 py-1.5 text-xs text-[var(--text-2)] hover:bg-[var(--bg-active)]"
+              >
+                关闭窗口
+              </button>
+              <button
+                onClick={async () => {
+                  if (!manual) return;
+                  try {
+                    const r = await api.saveManualLogin(manual.sessionId);
+                    setManual((prev) =>
+                      prev ? { ...prev, saved: r.ok, message: r.message, status: r.ok ? "success" : prev.status } : prev
+                    );
+                    if (r.ok) await load();
+                  } catch (e) {
+                    setError(e instanceof Error ? e.message : String(e));
+                  }
+                }}
+                className="rounded-lg bg-[var(--accent-hover)] px-3 py-1.5 text-xs font-medium text-black hover:opacity-90"
+              >
+                我已登录，立即保存
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 扫码登录弹窗 */}
       {qrLogin && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-base)] p-6" onClick={() => setQrLogin(null)}>
@@ -272,56 +391,96 @@ export default function AccountsView() {
             </p>
             
             <div className="flex justify-center py-4">
-              {(qrLogin.status === "waiting" || qrLogin.status === "waiting_verify") && (
+              {(qrLogin.phase === "qr" || qrLogin.phase === "scanned") && (
                 <div className="text-center">
-                  <img src={qrLogin.qrImage} alt="登录二维码" className="mx-auto h-48 w-48 rounded-lg border border-[var(--separator-soft)] opacity-80" />
-                  {qrLogin.status === "waiting" ? (
-                    <p className="mt-3 text-xs text-[var(--text-3)]">请使用手机扫码登录（二维码自动刷新）</p>
+                  {qrLogin.qrImage && (
+                    <img src={qrLogin.qrImage} alt="登录二维码" className="mx-auto h-48 w-48 rounded-lg border border-[var(--separator-soft)]" />
+                  )}
+                  <p className="mt-3 text-xs text-[var(--text-3)]">
+                    {qrLogin.phase === "scanned" ? "📱 已扫码，请在手机上点「确认登录」" : qrLogin.hint || "请使用手机扫码"}
+                  </p>
+                </div>
+              )}
+
+              {qrLogin.phase === "verify" && (
+                <div className="w-full text-center">
+                  {qrLogin.qrImage && (
+                    <img src={qrLogin.qrImage} alt="辅助验证" className="mx-auto max-h-56 rounded-lg border border-[var(--separator-soft)]" />
+                  )}
+                  <p className="mt-3 text-xs text-[var(--accent-hover)]">{qrLogin.hint || "需要完成辅助验证"}</p>
+                  {qrLogin.verifyKind === "sms" ? (
+                    <div className="mt-3 flex justify-center gap-2">
+                      <input
+                        type="text"
+                        value={verifyCode}
+                        onChange={(e) => setVerifyCode(e.target.value)}
+                        placeholder="输入6位验证码"
+                        className="w-32 rounded-lg border border-[var(--separator-soft)] bg-black/30 px-3 py-1.5 text-sm text-[var(--text-1)] outline-none focus:border-text-[var(--accent-hover)]/40"
+                        maxLength={6}
+                      />
+                      <button
+                        onClick={async () => {
+                          if (!verifyCode.trim() || !qrLogin) return;
+                          try {
+                            await fetch(`/api/collection/qr-login/submit-code/${qrLogin.sessionId}`, {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ code: verifyCode.trim() }),
+                            });
+                            setVerifyCode("");
+                          } catch (e) {
+                            console.error("提交验证码失败", e);
+                          }
+                        }}
+                        className="rounded-lg bg-[var(--accent-hover)] px-3 py-1.5 text-xs font-medium text-black hover:bg-text-[var(--accent-hover)]"
+                      >
+                        提交
+                      </button>
+                    </div>
                   ) : (
-                    <>
-                      <p className="mt-3 text-xs text-[var(--accent-hover)]">📱 请在手机上完成验证，或输入收到的短信验证码</p>
-                      <div className="mt-3 flex gap-2 justify-center">
-                        <input
-                          type="text"
-                          value={verifyCode}
-                          onChange={(e) => setVerifyCode(e.target.value)}
-                          placeholder="输入6位验证码"
-                          className="w-32 rounded-lg border border-[var(--separator-soft)] bg-black/30 px-3 py-1.5 text-sm text-[var(--text-1)] outline-none focus:border-text-[var(--accent-hover)]/40"
-                          maxLength={6}
-                        />
+                    <div className="mt-3 space-y-2">
+                      <p className="text-[11px] leading-relaxed text-[var(--text-3)]">
+                        {qrLogin.headed
+                          ? "请在刚刚弹出的 Chrome 窗口里完成验证（拖动滑块 / 收短信），这里会自动变成登录成功。"
+                          : "无头模式点不了滑块。点下面的按钮，用本机窗口把这一步走完。"}
+                      </p>
+                      {!qrLogin.headed && (
                         <button
+                          disabled={escalating}
                           onClick={async () => {
-                            if (!verifyCode.trim() || !qrLogin) return;
+                            if (!qrLogin) return;
+                            setEscalating(true);
                             try {
-                              await fetch(`/api/collection/qr-login/submit-code/${qrLogin.sessionId}`, {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ code: verifyCode.trim() }),
-                              });
-                              setVerifyCode("");
+                              const r = await api.escalateQrLogin(qrLogin.sessionId);
+                              if (!r.ok) setError(r.message);
+                              else setQrLogin((prev) => (prev ? { ...prev, headed: true } : prev));
                             } catch (e) {
-                              console.error("提交验证码失败", e);
+                              setError(e instanceof Error ? e.message : String(e));
+                            } finally {
+                              setEscalating(false);
                             }
                           }}
-                          className="rounded-lg bg-[var(--accent-hover)] px-3 py-1.5 text-xs font-medium text-black hover:bg-text-[var(--accent-hover)]"
+                          className="rounded-lg bg-[var(--accent-hover)] px-3 py-1.5 text-xs font-medium text-black disabled:opacity-50"
                         >
-                          提交
+                          {escalating ? "正在打开窗口…" : "在有头窗口里继续验证"}
                         </button>
-                      </div>
-                    </>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
-              {qrLogin.status === "success" && (
+
+              {qrLogin.phase === "success" && (
                 <div className="py-8 text-center">
                   <div className="mb-2 text-4xl">✅</div>
                   <p className="text-sm text-emerald-300">登录成功！</p>
+                  {qrLogin.hint && <p className="mt-1 text-xs text-[var(--text-3)]">{qrLogin.hint}</p>}
                 </div>
               )}
-              {qrLogin.status === "expired" && (
+              {qrLogin.phase === "expired" && (
                 <div className="py-8 text-center">
                   <div className="mb-2 text-4xl">⏰</div>
-                  <p className="text-sm text-rose-300">二维码已过期，请关闭后重新扫码</p>
+                  <p className="text-sm text-rose-300">登录超时或二维码已过期，请关闭后重新发起</p>
                 </div>
               )}
             </div>

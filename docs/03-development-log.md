@@ -827,3 +827,44 @@ run/stop && run/start --no-browser     # 后端改动：新增 ffbin/time_anchor
 - 轮询 10s 后 `status=waiting`、二维码字节稳定（不再误切"验证码模式"）
 - `tests/test_qr_login.py` 43 项全过（新增弹窗优先、小弹窗忽略、有头启动、轮询弹窗优先 4 项），全量测试全绿，ruff 零告警
 - 前端走查截图：`~/.dsh/workflow/assets/frames-qrlogin-2026-12-14/`
+
+## 2026-12-14（采集账号：扫码流程状态机 + 手动登录通道）
+
+### 问题
+
+扫码登录实测能走通"扫码 → 手机确认"，到**网页弹出辅助验证**这一步就再也进行不下去；后面还有"是否记住登录 → 选是 → 登录态保存"两关。
+
+根因不是选择器坏了，而是这件事本身不能被自动点：辅助验证要么是滑块（必须真人拖），要么是短信码（必须有人拿手机收）。旧代码在二维码消失后去猜"点手机/短信验证码页签"，正是把流程带偏的地方。
+
+### 改动
+
+1. **流程状态机**（`qr_login.py`）
+   - `phase`：`qr / scanned / verify / success / expired`，附 `verify_kind`（`sms / slider / unknown`）与中文 `hint`；旧 `status` 字段保留做兼容映射（qr/scanned→waiting，verify→waiting_verify）。
+   - `_douyin_verify_kind()` 靠"验证码 placeholder / 滑块关键词 / 安全验证文案"判断验证类型。
+   - **删掉**"二维码消失就自动点验证码页签"的猜测式操作，相关测试改为断言 `clicks == 0`。
+   - 有头窗口超时 180s → 900s（真人操作要给时间）。
+
+2. **降级升级接口** `POST /api/collection/qr-login/escalate/{sid}`
+   - 无头会话过不去验证时，带原 cookie 新开有头窗口接管，`escalated/headed` 置真，旧浏览器再关。
+
+3. **手动登录通道（本轮主推）**——持久化 profile 绕开辅助验证死路
+   - `POST /api/collection/login-headed/start/{platform}`：用 `data/browser-profiles/{platform}` 作 `user_data_dir` 拉起真 Chrome。用户在里面把「扫码 → 手机确认 → 辅助验证 → 记住登录选是」一次走完。
+   - 后台 `_watch_manual_login()` 每 1s 盯一次登录态，一登进去就自动把 cookie 落盘（抖音判 `sessionid/sessionid_ss/sid_tt` + 页面内 fetch 双重校验），最多等 20 分钟。
+   - `POST .../save/{sid}` 立即保存并关窗；`POST .../close/{sid}` 放弃；`GET .../status/{sid}` 查进度。
+   - 持久目录的额外收益：登录态留在本机 Chrome profile 里，下次连登录都省。
+
+4. **前端三阶段弹窗 + 手动登录弹窗**（`AccountsView.tsx` / `api.ts`）
+   - 扫码弹窗按 phase 分四种界面：二维码（含"已扫码，请在手机上确认"）、验证（sms 出输入框，其他类型给"在有头窗口里继续验证"按钮，仅非 headed 时出现）、成功、过期。
+   - 「🖥 窗口登录」改为「🖥 手动登录」：弹窗列出四步操作顺序 + 实时状态 + 「我已登录，立即保存」。
+   - `api.ts` 收口 `QrLoginState` 类型（原先内联字面量导致新字段 TS 报错）。
+
+### 验证
+
+- `tests/test_qr_login.py` 48 项全绿（新增 4 项持久窗口测试：launch 参数、cookie 落盘+关窗、无 cookie 报错、后台监听置 success）；全量 pytest 全绿；`ruff check app tests scripts` 零告警。
+- 接口实测：`login-headed/start/douyin` 拉起真窗口并建好 `data/browser-profiles/douyin`；`status` 返回 `waiting`；`close` 干净关闭。
+- 前端走查（Playwright）：`ml0-accounts.png`（五个平台各带「📱 扫码登录 / 🖥 手动登录」）、`ml1-dialog.png`（四步指引弹窗）、`qr2-phase.png`（新三阶段二维码界面）。截图目录 `~/.dsh/workflow/assets/frames-qrlogin-2026-12-14/`。
+
+### 待办
+
+- 真账号端到端跑一次手动登录，确认辅助验证（滑块/短信）后 cookie 能被抓取任务直接用上；抖音 cookie 目前仍是 `expired`。
+- 远程经隧道用时，本机窗口看不见 → 只能走"本机登录一次、登录态留 profile"，前端已按此文案提示。
