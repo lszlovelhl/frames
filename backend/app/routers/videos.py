@@ -27,7 +27,7 @@ from app.db import get_session
 from app.media import platform as platform_mod
 from app.media.cleanup import POLICY_AUTO, cleanup_video
 from app.media.downloader import DownloadBlocked, download
-from app.services import billing, breakdown_jobs, peer_compare
+from app.services import billing, breakdown_jobs, peer_compare, structure_roles, zoom_windows
 from app.services.analysis import (
     active_job,
     analysis_result,
@@ -556,6 +556,79 @@ async def compare_peer_structure(
         mine_title=(mine.get("video") or {}).get("title") or "",
         peer_title=(other.get("video") or {}).get("title") or "",
     )
+
+
+@router.get("/api/analyses/{analysis_id}/zoom")
+async def analysis_zoom_windows(
+    analysis_id: str, max_windows: int = 5, db: AsyncSession = Depends(get_session)
+):
+    """回看窗口：纯规则挑出"值得看画面"的几秒，零模型调用。
+
+    对应 Gemini agentic video 的 zoom 一步——粗扫已有转写与结构，只在开场钩子/
+    转折点/情绪峰/连切镜头/结构缺项处提高采样。返回窗口清单与"相对整片 1fps
+    能省多少帧"的对照口径，供前端展示与后续接视觉复看时复用。
+    """
+    job = await _job_or_404(db, analysis_id)
+    script = (
+        await db.execute(
+            select(M.ScriptScript).where(M.ScriptScript.video_id == job.video_id)
+        )
+    ).scalar_one_or_none()
+    if script is None:
+        raise HTTPException(status_code=404, detail="这条拆解还没有结构线，无法定位回看窗口")
+
+    segs = (
+        await db.execute(
+            select(M.ScriptSegment)
+            .where(M.ScriptSegment.script_id == script.id)
+            .order_by(M.ScriptSegment.seq)
+        )
+    ).scalars().all()
+    turns = (
+        await db.execute(
+            select(M.ScriptTurnPoint)
+            .where(M.ScriptTurnPoint.script_id == script.id)
+            .order_by(M.ScriptTurnPoint.t_ms)
+        )
+    ).scalars().all()
+    curve = (
+        await db.execute(
+            select(M.ScriptEmotionCurve).where(
+                M.ScriptEmotionCurve.script_id == script.id
+            )
+        )
+    ).scalar_one_or_none()
+    shots = (
+        await db.execute(
+            select(M.RawShot)
+            .where(M.RawShot.video_id == job.video_id)
+            .order_by(M.RawShot.seq)
+        )
+    ).scalars().all()
+    sentences = (
+        await db.execute(
+            select(M.RawTranscriptSentence)
+            .where(M.RawTranscriptSentence.video_id == job.video_id)
+            .order_by(M.RawTranscriptSentence.seq)
+        )
+    ).scalars().all()
+
+    roles = structure_roles.build_roles(segs)
+    missing = structure_roles.summarize(roles)["missing"]
+    result = zoom_windows.locate(
+        segments=segs,
+        turns=turns,
+        curve=curve,
+        shots=shots,
+        sentences=sentences,
+        duration_ms=script.duration_ms,
+        roles_missing=missing,
+        max_windows=max(1, min(max_windows, 10)),
+    )
+    result["duration_ms"] = script.duration_ms
+    result["title"] = script.title or ""
+    result["missing"] = missing
+    return result
 
 
 @router.get("/api/analyses/{analysis_id}/quality")

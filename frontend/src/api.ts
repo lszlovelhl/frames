@@ -140,6 +140,35 @@ export interface PeerCompareResult {
   compliance: { mode: string; note: string };
 }
 
+export interface ZoomWindowItem {
+  start_ms: number;
+  end_ms: number;
+  duration_ms: number;
+  rule: string;
+  rules: string[];
+  label: string;
+  priority: number;
+  frames: number;
+  fps: number;
+  reasons: string[];
+  evidence: Array<Record<string, unknown>>;
+}
+
+export interface ZoomWindowsResult {
+  windows: ZoomWindowItem[];
+  window_count: number;
+  zoom_frames: number;
+  baseline_frames: number;
+  saving_pct: number;
+  coverage_ms: number;
+  coverage_pct: number;
+  min_fps: number;
+  duration_ms: number;
+  title: string;
+  missing: string[];
+  signals: Record<string, unknown>;
+}
+
 export interface VideoStatsComment {
   comment_id: string;
   user_name: string;
@@ -637,6 +666,11 @@ export const api = {
   comparePeer: (analysisId: string, peerId: string) =>
     request<PeerCompareResult>(
       `/api/analyses/${analysisId}/compare?peer=${encodeURIComponent(peerId)}`,
+    ),
+  /** 建议回看窗口：纯规则定位值得看画面的几秒，零模型调用 */
+  zoomWindows: (analysisId: string, maxWindows = 5) =>
+    request<ZoomWindowsResult>(
+      `/api/analyses/${analysisId}/zoom?max_windows=${maxWindows}`,
     ),
   getAnalysis: (analysisId: string) => request<AnalysisResult>(`/api/analyses/${analysisId}`),
   getVideoDetail: (videoId: string) =>

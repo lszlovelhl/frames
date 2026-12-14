@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BASE, api, type AnalysisResult, type ElementInfo, type FrameInfo, type SegmentInfo, type VideoItem, type VideoStatsHistoryPoint, type VideoStatsHistoryView, type VideoStatsView } from "../api";
 import { SegmentsPanel } from "./ResultPanels";
+import { ZoomPanel } from "./ZoomPanel";
 import { PeerComparePanel } from "./PeerComparePanel";
 
 /* ---------------- 工具 ---------------- */
@@ -1086,6 +1087,7 @@ export default function VideoBreakdown({ video, result, onCreateWithElements }: 
         {activeTab === "segments" && (
           <>
             <SegmentsPanel segments={segments} />
+            <ZoomPanel analysisId={result.id} />
             <SegmentsFromScript fullScript={result.full_script} />
           </>
         )}
