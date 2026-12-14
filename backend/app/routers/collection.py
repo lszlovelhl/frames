@@ -238,6 +238,39 @@ async def get_qr_login_status(session_id: str):
     return qr_login.get_qr_login_status(session_id)
 
 
+@router.post("/qr-login/escalate/{session_id}")
+async def escalate_qr_login(session_id: str):
+    """无头里过不去的辅助验证（滑块等）：升级成有头窗口，让用户自己完成。"""
+    return await qr_login.escalate_to_headed(session_id)
+
+
+@router.post("/login-headed/start/{platform}")
+async def start_login_headed(platform: str):
+    """拉起持久化有头 Chrome，让用户手动走完扫码→辅助验证→记住登录。"""
+    try:
+        return await qr_login.start_manual_login(platform)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"打开登录窗口失败: {str(e)}")
+
+
+@router.get("/login-headed/status/{session_id}")
+async def get_login_headed_status(session_id: str):
+    """查询手动窗口的登录状态（登录成功会自动落 cookie）。"""
+    return qr_login.get_manual_login_status(session_id)
+
+
+@router.post("/login-headed/save/{session_id}")
+async def save_login_headed(session_id: str):
+    """用户点「我已登录」：立刻保存登录态并关窗口。"""
+    return await qr_login.save_manual_login(session_id)
+
+
+@router.post("/login-headed/close/{session_id}")
+async def close_login_headed(session_id: str):
+    """放弃这次登录，关掉窗口。"""
+    return await qr_login.close_manual_login(session_id)
+
+
 @router.post("/qr-login/submit-code/{session_id}")
 async def submit_qr_verify_code(session_id: str, payload: dict):
     """用户输入手机验证码，自动填入页面提交。"""

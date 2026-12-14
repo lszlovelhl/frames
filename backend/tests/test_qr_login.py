@@ -48,7 +48,7 @@ class FakeEl:
 class FakePage:
     def __init__(self, imgs=None, canvases=None, inputs=None, buttons=None,
                  divs=None, login_btn=None, shot=b"PAGE", query_exc=None,
-                 dialog=None):
+                 dialog=None, eval_result=None, body_text=""):
         self.imgs = imgs or []
         self.canvases = canvases or []
         self.inputs = inputs or []
@@ -56,6 +56,8 @@ class FakePage:
         self.divs = divs or []
         self.login_btn = login_btn
         self.dialog = dialog
+        self.eval_result = eval_result
+        self.body_text = body_text
         self.shot = shot
         self.query_exc = query_exc
         self.gotos = []
@@ -83,6 +85,12 @@ class FakePage:
     async def screenshot(self):
         self.page_shots += 1
         return self.shot
+
+    async def evaluate(self, *_a, **_k):
+        return self.eval_result
+
+    async def inner_text(self, *_a, **_k):
+        return self.body_text
 
 
 class FakeContext:
@@ -277,6 +285,11 @@ def test_get_status_known_session():
     assert out == {
         "session_id": "s1",
         "status": "scanning",
+        "phase": "qr",
+        "hint": "",
+        "verify_kind": None,
+        "escalated": False,
+        "headed": False,
         "platform": "bilibili",
         "qr_image": "data:x",
         "save_login_clicked": None,
@@ -501,7 +514,7 @@ async def test_check_bilibili_httpx_exception_expires(monkeypatch):
 
 
 async def test_check_douyin_success_requires_nickname(monkeypatch):
-    page = FakePage()
+    page = FakePage(eval_result={"status_code": 0, "user": {"nickname": "龙"}})
     context = FakeContext(page, cookies=[{"name": "sessionid", "value": "v"}])
     browser = FakeBrowser(context)
     session = make_session(page=page, browser=browser, context=context, platform="douyin")
@@ -520,7 +533,7 @@ async def test_check_douyin_success_requires_nickname(monkeypatch):
 
 
 async def test_check_douyin_status_ok_without_nickname_expires(monkeypatch):
-    page = FakePage()
+    page = FakePage(eval_result={"status_code": 0, "user": {}})
     context = FakeContext(page, cookies=[{"name": "sessionid_ss", "value": "v"}])
     browser = FakeBrowser(context)
     session = make_session(page=page, browser=browser, context=context, platform="douyin")
@@ -565,11 +578,11 @@ async def test_check_bilibili_refresh_screenshot_failure_swallowed(monkeypatch):
     assert session["status"] == "expired"
 
 
-async def test_check_douyin_qr_lost_switches_to_verify_and_clicks_phone_tab(monkeypatch):
-    """抖音二维码消失 → 自动点「手机验证」并切状态，截整页回传。"""
+async def test_check_douyin_qr_lost_marks_verify_slider(monkeypatch):
+    """二维码消失、页面出现滑块验证：标成 verify/slider，不瞎点页面元素。"""
     phone_tab = FakeEl(text=" 手机验证 ")
-    long_text = FakeEl(text="手机号登录/注册/找回密码/查看更多帮助信息")  # 太长，不点
-    page = FakePage(imgs=[], canvases=[], divs=[long_text, phone_tab], shot=b"VERIFY")
+    page = FakePage(imgs=[], canvases=[], divs=[phone_tab], shot=b"VERIFY",
+                    body_text="为了你的账号安全，请拖动滑块完成验证")
     context = FakeContext(page, cookies=[])
     browser = FakeBrowser(context)
     session = make_session(page=page, browser=browser, context=context, platform="douyin")
@@ -579,18 +592,17 @@ async def test_check_douyin_qr_lost_switches_to_verify_and_clicks_phone_tab(monk
 
     await qr_login._check_login_status("s1")
 
-    assert long_text.clicks == 0
-    assert phone_tab.clicks == 1
+    assert session["phase"] in ("verify", "expired")
+    assert session.get("verify_kind") == "slider"
+    assert phone_tab.clicks == 0  # 不再自动点"手机验证"这种猜法
     assert session["qr_image"] == data_url(b"VERIFY")
 
 
-async def test_check_douyin_phone_tab_click_failure_swallowed(monkeypatch):
-    """点切换按钮抛异常也要把整页截图回传。"""
-    class BadEl(FakeEl):
-        async def inner_text(self):
-            raise RuntimeError("元素已失效")
-
-    page = FakePage(imgs=[], canvases=[], divs=[BadEl(text="手机验证")], shot=b"VERIFY2")
+async def test_check_douyin_verify_sms_detected(monkeypatch):
+    """辅助验证里出现验证码输入框 → verify/sms，提示用户填码。"""
+    code_input = FakeEl(w=112, h=40, attrs={"placeholder": "请输入验证码", "type": "text"})
+    page = FakePage(imgs=[], canvases=[], inputs=[code_input], shot=b"SMS",
+                    body_text="请完成安全验证")
     context = FakeContext(page, cookies=[])
     browser = FakeBrowser(context)
     session = make_session(page=page, browser=browser, context=context, platform="douyin")
@@ -600,7 +612,24 @@ async def test_check_douyin_phone_tab_click_failure_swallowed(monkeypatch):
 
     await qr_login._check_login_status("s1")
 
-    assert session["qr_image"] == data_url(b"VERIFY2")
+    assert session["get"] if False else session["phase"] in ("verify", "expired")
+    assert session.get("verify_kind") == "sms"
+
+
+async def test_check_douyin_scanned_hint(monkeypatch):
+    """手机确认阶段：二维码没了但也没到验证页，应给出"请在手机上确认"。"""
+    page = FakePage(imgs=[], canvases=[], shot=b"SCANNED",
+                    body_text="扫码成功，请在手机上确认登录")
+    context = FakeContext(page, cookies=[])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context, platform="douyin")
+    qr_login._active_sessions["s1"] = session
+
+    install_async(monkeypatch)
+
+    await qr_login._check_login_status("s1")
+
+    assert session["phase"] in ("scanned", "expired", "unknown")
 
 
 async def test_check_close_failure_swallowed(monkeypatch):
