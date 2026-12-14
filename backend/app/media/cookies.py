@@ -270,26 +270,21 @@ async def verify_cookie(platform: str) -> dict:
                 if data.get("code") == 0 and data.get("data", {}).get("isLogin"):
                     is_valid = True
             elif platform == "douyin":
-                # 抖音个人信息接口，需要带正确的headers
-                douyin_headers = {
-                    **headers,
-                    "Referer": "https://www.douyin.com/",
-                    "Accept": "application/json, text/plain, */*",
-                }
-                resp = await client.get(
-                    "https://www.douyin.com/aweme/v1/web/user/profile/self/",
-                    headers=douyin_headers,
-                )
-                data = resp.json()
-                # 只要返回不是未登录，就算有效
-                if data.get("status_code") == 0 and data.get("user"):
+                # 抖音不能裸 httpx 判：profile/self 缺 a_bogus/msToken 签名必返 status_code=8，
+                # 明明登录有效也会被打成过期。改在真浏览器里验证。
+                verdict = await _verify_douyin_in_browser(cookie_dict)
+                if verdict == "valid":
                     is_valid = True
-                # 如果返回的是需要登录，就不算
-                elif "not login" in str(data).lower():
+                elif verdict == "expired":
                     is_valid = False
+                else:
+                    # 拿不准（风控/网络）：保持原状态，不误杀
+                    return get_status(platform)
     except Exception as e:
         logger.warning("验证cookie失败 %s: %s", platform, e)
-    
+        if platform == "douyin":
+            return get_status(platform)  # 检测通道本身出错，不动状态
+
     # 更新状态
     state = _load_state()
     rec = state.setdefault(platform, {})
@@ -338,3 +333,62 @@ async def periodic_check() -> None:
         except Exception:  # noqa: BLE001
             logger.exception("登录态巡检异常")
         await asyncio.sleep(3600)
+
+async def _verify_douyin_in_browser(cookie_dict: dict[str, str]) -> str:
+    """在真浏览器里验证抖音登录态：valid / expired / unknown。
+
+    只用 cookie 结构 + 页面内 fetch：结构里得有登录凭证，页面里得能拿到昵称。
+    任何一侧拿不准都返回 unknown，让上层保持原状态——检测不该把好登录态打掉。
+    """
+    keys = ("sessionid", "sessionid_ss", "sid_tt", "sid_guard")
+    if not any(cookie_dict.get(k) for k in keys):
+        return "expired"
+
+    try:
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(
+                headless=True,
+                channel="chrome",
+                args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+            )
+            try:
+                context = await browser.new_context(
+                    user_agent=(
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    ),
+                )
+                cookies = [
+                    {
+                        "name": k,
+                        "value": v,
+                        "domain": ".douyin.com",
+                        "path": "/",
+                    }
+                    for k, v in cookie_dict.items()
+                    if v
+                ]
+                await context.add_cookies(cookies)
+                page = await context.new_page()
+                await page.goto("https://www.douyin.com/", wait_until="domcontentloaded", timeout=25000)
+                await page.wait_for_timeout(4000)
+                data = await page.evaluate(
+                    "async () => (await fetch('/aweme/v1/web/user/profile/self/', "
+                    "{credentials: 'include'})).json().catch(() => null)"
+                )
+                if isinstance(data, dict) and data.get("status_code") == 0:
+                    user = data.get("user") or {}
+                    if user.get("nickname"):
+                        logger.info("抖音登录态验证通过: %s", user.get("nickname"))
+                        return "valid"
+                body = (await page.inner_text("body"))[:2000]
+                if "扫码登录" in body or "验证码登录" in body:
+                    return "expired"
+                return "unknown"
+            finally:
+                await browser.close()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("抖音浏览器验证失败: %s", e)
+        return "unknown"

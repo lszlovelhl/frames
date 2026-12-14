@@ -40,6 +40,7 @@ export default function AccountsView() {
     status: string;
     message: string;
     saved: boolean;
+    closed?: boolean;
   } | null>(null);
   const [verifyCode, setVerifyCode] = useState("");
 
@@ -115,9 +116,16 @@ export default function AccountsView() {
             clearInterval(interval);
             return prev;
           }
-          return { ...prev, status: st.status, message: st.message, saved: st.saved };
+          return {
+            ...prev,
+            status: st.status,
+            message: st.message,
+            saved: st.saved,
+            closed: st.closed,
+          };
         });
-        if (st.saved || st.status === "expired" || st.status === "error") {
+        // 保存成功（窗口会被后端自动关掉）或超时/出错都停轮询
+        if (st.saved || st.closed || st.status === "expired" || st.status === "error") {
           clearInterval(interval);
           if (st.saved) await load();
         }
@@ -354,7 +362,7 @@ export default function AccountsView() {
                 }}
                 className="rounded-lg bg-[var(--bg-hover)] px-3 py-1.5 text-xs text-[var(--text-2)] hover:bg-[var(--bg-active)]"
               >
-                关闭窗口
+                {manual.saved ? "看看列表" : "关闭窗口"}
               </button>
               <button
                 onClick={async () => {
@@ -364,7 +372,10 @@ export default function AccountsView() {
                     setManual((prev) =>
                       prev ? { ...prev, saved: r.ok, message: r.message, status: r.ok ? "success" : prev.status } : prev
                     );
-                    if (r.ok) await load();
+                    if (r.ok) {
+                      await load();
+                      await api.closeManualLogin(manual.sessionId).catch(() => undefined);
+                    }
                   } catch (e) {
                     setError(e instanceof Error ? e.message : String(e));
                   }

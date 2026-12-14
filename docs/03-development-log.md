@@ -868,3 +868,31 @@ run/stop && run/start --no-browser     # 后端改动：新增 ffbin/time_anchor
 
 - 真账号端到端跑一次手动登录，确认辅助验证（滑块/短信）后 cookie 能被抓取任务直接用上；抖音 cookie 目前仍是 `expired`。
 - 远程经隧道用时，本机窗口看不见 → 只能走"本机登录一次、登录态留 profile"，前端已按此文案提示。
+
+### 补充（同日，用户实测反馈后修正）
+
+实施完手动登录后用户实测：走完"扫码→手机确认→辅助验证→记住登录"，**窗口停在抖音界面不自动关，一直挂到超时，登录态也没存下来**。
+
+根因不是保存逻辑，是**判定逻辑**：
+
+1. 扫码通道 `_login_ok()` 拿页面内 `fetch('/aweme/v1/web/user/profile/self/')` 当唯一判据。该接口要 `a_bogus`/`msToken` 签名，页面里同样常返 `status_code=8`，于是"已登录"被判成"未登录"，循环一直转到超时（有头 900s / 持久窗口 1200s），自然也不会去存 cookie。
+2. 持久窗口路径同样用这个判据，且**保存成功后没有关窗**，看起来就是"卡住"。
+3. 另一头 `verify_cookie()` 的抖音分支也是裸 httpx 打同一个接口，必然失败 → 就算 cookie 存进去了，点"立即检测"也会把状态打成过期。
+
+修法（判据统一为 cookie）：
+
+- 新增 `_manual_cookie_state()`：只看 context 里的 cookie 名，`sessionid / sessionid_ss / sid_tt / sid_guard / uid_tt / uid_tt_ss` 任一有值即登录；**明确排除** `passport_csrf_token / ttwid / s_v_web_id`——这些游客也会下发，实测把它们当凭证会误判（踩过一次，把游客 cookie 当登录态存了下来）。
+- `_login_ok()`（扫码通道）：cookie 命中即成功，页面 fetch 降级为"cookie 没命中时的补充判定"。
+- `_watch_manual_login()`：检测到即保存 → 停 2s 给前端一帧 → **自动关窗**，message 写明"窗口已自动关闭"；10 分钟没检测到则保留窗口、提示可手点「我已登录，立即保存」（不再动辄 20 分钟）。
+- `_save_manual_cookies()`：落盘后回读行数，返回 `登录态已保存（29 条 cookie，凭证：sessionid）`；失败时把窗口里现有 cookie **名字**回传，方便定位"到底缺哪个字段"。
+- `verify_cookie()` 抖音分支改真浏览器验证（`_verify_douyin_in_browser`）：注入 cookie 打开 douyin.com → 页面内 fetch 拿昵称 → valid；页面出现"扫码登录/验证码登录" → expired；其余（风控/网络）→ unknown 并**保持原状态**，不再一律打 expired。
+- 会话记录 `closed=True` 保留（`close_manual_login(forget=False)`），前端还能读到最终状态；新增 `closed` 字段。
+- `_cookies_to_netscape()` 把 Playwright 的 `expires=-1` 写成 Netscape 约定的 `0`，避免 yt-dlp 当过期 cookie 丢掉。
+
+验证：
+
+- 全量 pytest 通过（`test_qr_login.py` 52 项），ruff 零告警。
+- 新增回归：`test_check_douyin_cookie_login_wins_when_profile_self_fails`（fetch 返 8 仍判 success 并落 cookie）、`test_watch_manual_login_timeout_keeps_window_open`、`test_manual_cookie_state_ignores_empty_values`、`test_manual_cookie_state_accepts_sid_guard`。
+- 实测 `login-headed/start` → 4s 后自动识别 → 保存 → 自动关窗（`status=success, saved=true, closed=true`）。
+- 实测 `POST /api/platforms/douyin/detect` 改走浏览器验证，10s 返回，不再因签名问题误判。
+- 清掉了被误存的游客 cookie（`douyin` 状态置 `none`），需重新登录一次拿真凭证。

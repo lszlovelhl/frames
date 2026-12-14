@@ -497,6 +497,15 @@ async def _refresh_login_view(session: dict, page, platform: str) -> None:
 
 async def _login_ok(session: dict, page, platform: str) -> bool:
     if platform == "douyin":
+        # 决定性判据是 cookie：用户登录成功那一刻 sessionid 就写进 context 了。
+        # 页面内 fetch profile/self 要 a_bogus/msToken 签名，常返 status_code=8，
+        # 拿它当唯一判据会把"已登录"判成未登录，窗口一直挂到超时（实测踩过）。
+        try:
+            ok, _ = await _manual_cookie_state("douyin", session["context"])
+        except Exception:  # noqa: BLE001
+            ok = False
+        if ok:
+            return True
         return await _douyin_logged_in_in_page(page)
     try:
         cookies = await session["context"].cookies()
@@ -686,7 +695,13 @@ def _cookies_to_netscape(cookies: list[dict]) -> str:
         include_flag = "TRUE" if domain.startswith(".") else "FALSE"
         path = c.get("path", "/")
         secure = "TRUE" if c.get("secure") else "FALSE"
-        expires = str(int(c.get("expires", 0))) if c.get("expires") else "0"
+        raw_exp = c.get("expires", 0) or 0
+        try:
+            exp_i = int(raw_exp)
+        except (TypeError, ValueError):
+            exp_i = 0
+        # Playwright 用 -1 表示会话 cookie；Netscape 约定写 0，写 -1 会被 yt-dlp 当过期
+        expires = str(exp_i if exp_i > 0 else 0)
         name = c.get("name", "")
         value = c.get("value", "")
         lines.append(f"{domain}\t{include_flag}\t{path}\t{secure}\t{expires}\t{name}\t{value}")
@@ -710,22 +725,40 @@ _LOGIN_URLS = {
 }
 
 
-async def _manual_logged_in(platform: str, context) -> bool:
-    """持久窗口里当前是否已登录。"""
+# 抖音网页登录后必定出现的 cookie（任一条有值即可认定已登录）
+# 只认登录后才有的凭证：passport_csrf_token / ttwid / s_v_web_id 游客也会下发，不能算
+_DOUYIN_LOGIN_COOKIES = (
+    "sessionid",
+    "sessionid_ss",
+    "sid_tt",
+    "sid_guard",
+    "uid_tt",
+    "uid_tt_ss",
+)
+
+
+async def _manual_cookie_state(platform: str, context) -> tuple[bool, list[str]]:
+    """只看 cookie 判断窗口里登没登。
+
+    不再拿 ``/aweme/v1/web/user/profile/self/`` 做否决条件：该接口要求
+    ``a_bogus``/``msToken`` 签名，页面内 fetch 也常返回 ``status_code=8``，
+    明明登录成功却被判失败、窗口一直挂到超时（实测踩过）。
+    """
     try:
         cookies = await context.cookies()
     except Exception:  # noqa: BLE001
-        return False
-    names = {c.get("name") for c in cookies}
+        return False, []
+    names = {c.get("name") for c in cookies if c.get("value")}
     if platform == "douyin":
-        # 抖音关键登录态；再叠一层页面内 fetch 判定，避免只有游客 cookie
-        if not ({"sessionid", "sessionid_ss", "sid_tt"} & names):
-            return False
-        for page in context.pages:
-            if await _douyin_logged_in_in_page(page):
-                return True
-        return False
-    return "SESSDATA" in names
+        hits = [n for n in _DOUYIN_LOGIN_COOKIES if n in names]
+        return bool(hits), hits
+    hits = [n for n in ("SESSDATA",) if n in names]
+    return bool(hits), hits
+
+
+async def _manual_logged_in(platform: str, context) -> bool:
+    ok, _ = await _manual_cookie_state(platform, context)
+    return ok
 
 
 async def start_manual_login(platform: str) -> dict:
@@ -782,7 +815,7 @@ async def start_manual_login(platform: str) -> dict:
     }
 
 
-async def _watch_manual_login(session_id: str, limit_seconds: int = 1200) -> None:
+async def _watch_manual_login(session_id: str, limit_seconds: int = 600) -> None:
     """后台盯着持久窗口：一登录就自动落 cookie，不用用户再点一次。"""
     session = _manual_sessions.get(session_id)
     if not session:
@@ -795,16 +828,22 @@ async def _watch_manual_login(session_id: str, limit_seconds: int = 1200) -> Non
             context = session.get("context")
             if context is None:
                 return
-            if await _manual_logged_in(session["platform"], context):
+            ok, hits = await _manual_cookie_state(session["platform"], context)
+            if ok:
                 session["logged_in"] = True
                 session["status"] = "success"
-                session["message"] = "已登录，正在保存登录态…"
+                session["message"] = f"检测到登录（{', '.join(hits)}），正在保存…"
                 result = await _save_manual_cookies(session)
                 session["saved"] = bool(result.get("ok"))
                 session["message"] = result.get("message", "")
+                if result.get("ok"):
+                    await asyncio.sleep(2)  # 留一帧给前端轮询看到"已保存"
+                    await close_manual_login(session_id, forget=False)
+                    session["closed"] = True
+                    session["message"] = f"{result['message']}，窗口已自动关闭"
                 return
         session["status"] = "expired"
-        session["message"] = "窗口开了 20 分钟仍没检测到登录，请重开一次"
+        session["message"] = "10 分钟没检测到登录凭证；窗口先留着，走完流程后可点「我已登录，立即保存」"
     except Exception:  # noqa: BLE001
         logger.exception("监听持久窗口登录状态失败")
         session["status"] = "error"
@@ -816,12 +855,51 @@ async def _save_manual_cookies(session: dict) -> dict:
         cookies = await session["context"].cookies()
         if not cookies:
             return {"ok": False, "message": "窗口里没有 cookie，可能还没登录"}
+        ok, hits = await _manual_cookie_state(session["platform"], session["context"])
+        if not ok:
+            names = sorted({c.get("name", "") for c in cookies if c.get("name")})
+            shown = "、".join(names[:12]) + ("…" if len(names) > 12 else "")
+            return {
+                "ok": False,
+                "message": (
+                    "没读到登录凭证 cookie（窗口里现有：" + (shown or "空")
+                    + "）。确认手机端已点「确认登录」并走完辅助验证"
+                ),
+                "cookie_names": names,
+            }
         cookie_store.save_cookies(session["platform"], _cookies_to_netscape(cookies))
-        logger.info("持久窗口登录态已保存: %s", session["platform"])
-        return {"ok": True, "message": "登录态已保存，可以关掉窗口了"}
+        # 落盘后回读，断了"写了但状态没变"的假成功
+        path = cookie_store.cookie_path(session["platform"])
+        lines = [
+            ln for ln in path.read_text(encoding="utf-8", errors="ignore").splitlines()
+            if ln and not ln.startswith("#")
+        ]
+        if not lines:
+            return {"ok": False, "message": "cookie 写入后回读为空，请重试"}
+        logger.info(
+            "持久窗口登录态已保存: %s，%s 条 cookie，命中 %s",
+            session["platform"], len(lines), ",".join(hits),
+        )
+        # 存完顺手校验一次，卡片状态直接从"待验证"变成"登录有效"
+        asyncio.create_task(_post_save_verify(session["platform"]))
+        return {
+            "ok": True,
+            "message": f"登录态已保存（{len(lines)} 条 cookie，凭证：{', '.join(hits)}）",
+            "cookie_count": len(lines),
+            "cookie_keys": hits,
+        }
     except Exception as e:  # noqa: BLE001
         logger.exception("保存登录态失败")
         return {"ok": False, "message": f"保存失败：{e}"}
+
+
+async def _post_save_verify(platform: str) -> None:
+    """落盘后做一次真实登录态校验，失败只记日志、不动状态。"""
+    try:
+        st = await cookie_store.verify_cookie(platform)
+        logger.info("登录态校验结果 %s: %s %s", platform, st.get("status"), st.get("note", ""))
+    except Exception:  # noqa: BLE001
+        logger.warning("登录态校验异常: %s", platform, exc_info=True)
 
 
 def get_manual_login_status(session_id: str) -> dict:
@@ -835,6 +913,7 @@ def get_manual_login_status(session_id: str) -> dict:
         "logged_in": bool(session.get("logged_in")),
         "saved": bool(session.get("saved")),
         "message": session.get("message", ""),
+        "closed": bool(session.get("closed")),
         "profile": session.get("profile"),
     }
 
@@ -851,12 +930,14 @@ async def save_manual_login(session_id: str, close: bool = True) -> dict:
         session["status"] = "success"
         session["message"] = result["message"]
     if close:
-        await close_manual_login(session_id)
+        await close_manual_login(session_id, forget=False)
+        session["closed"] = True
     return result
 
 
-async def close_manual_login(session_id: str) -> dict:
-    session = _manual_sessions.pop(session_id, None)
+async def close_manual_login(session_id: str, forget: bool = True) -> dict:
+    """关窗口。``forget=False`` 时保留会话记录，前端还能读到最终状态。"""
+    session = _manual_sessions.get(session_id) if not forget else _manual_sessions.pop(session_id, None)
     if not session:
         return {"ok": True, "message": "窗口已关闭"}
     for key in ("context", "pw"):
@@ -867,4 +948,6 @@ async def close_manual_login(session_id: str) -> dict:
             await (obj.close() if key == "context" else obj.stop())
         except Exception:  # noqa: BLE001
             pass
+        session[key] = None
+    session["closed"] = True
     return {"ok": True, "message": "窗口已关闭"}

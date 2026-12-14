@@ -533,6 +533,7 @@ async def test_check_douyin_success_requires_nickname(monkeypatch):
 
 
 async def test_check_douyin_status_ok_without_nickname_expires(monkeypatch):
+    """页面拿不到昵称不再是否决项：只要 cookie 里有凭证就算登录成功。"""
     page = FakePage(eval_result={"status_code": 0, "user": {}})
     context = FakeContext(page, cookies=[{"name": "sessionid_ss", "value": "v"}])
     browser = FakeBrowser(context)
@@ -544,7 +545,7 @@ async def test_check_douyin_status_ok_without_nickname_expires(monkeypatch):
 
     await qr_login._check_login_status("s1")
 
-    assert session["status"] == "expired"
+    assert session["status"] == "success"
 
 
 async def test_check_douyin_no_session_cookie_skips_fetch(monkeypatch):
@@ -809,8 +810,9 @@ async def test_check_douyin_refresh_canvas_fallback(monkeypatch):
 
 
 async def test_check_douyin_httpx_exception_expires(monkeypatch):
+    """cookie 里没有登录凭证 + 页面判定也拿不到 → 才判过期。"""
     page = FakePage()
-    context = FakeContext(page, cookies=[{"name": "sessionid", "value": "v"}])
+    context = FakeContext(page, cookies=[{"name": "ttwid", "value": "v"}])
     browser = FakeBrowser(context)
     session = make_session(page=page, browser=browser, context=context, platform="douyin")
     qr_login._active_sessions["s1"] = session
@@ -820,6 +822,26 @@ async def test_check_douyin_httpx_exception_expires(monkeypatch):
     await qr_login._check_login_status("s1")
 
     assert session["status"] == "expired"
+
+
+async def test_check_douyin_cookie_login_wins_when_profile_self_fails(monkeypatch):
+    """回归：cookie 里有 sessionid 就是登录成功，不能被 profile/self 的 8 号错误否决。"""
+    page = FakePage(body_text="扫码登录")
+    context = FakeContext(page, cookies=[{"name": "sessionid", "value": "abc"}])
+    browser = FakeBrowser(context)
+    page.eval_result = {"status_code": 8, "user": None}
+    session = make_session(page=page, browser=browser, context=context, platform="douyin")
+    qr_login._active_sessions["s1"] = session
+    install_async(monkeypatch)
+    saved = {}
+    monkeypatch.setattr(
+        qr_login.cookie_store, "save_cookies", lambda p, t: saved.update(platform=p, text=t) or {}
+    )
+
+    await qr_login._check_login_status("s1")
+
+    assert session["status"] == "success"
+    assert "sessionid" in saved.get("text", "")
 
 
 # ---------------- 登录弹窗优先 / 有头模式（2026-12-14） ----------------
@@ -988,7 +1010,10 @@ async def test_save_manual_login_writes_cookie_and_closes(monkeypatch):
     assert "sessionid" in captured["text"]
     assert context.closed is True
     assert pw.stopped is True
-    assert out["session_id"] not in qr_login._manual_sessions
+    # 记录保留（forget=False），前端还能读到最终状态
+    kept = qr_login._manual_sessions[out["session_id"]]
+    assert kept["closed"] is True
+    assert kept["saved"] is True
 
 
 async def test_save_manual_login_without_cookie_reports_error(monkeypatch):
@@ -1011,16 +1036,50 @@ async def test_watch_manual_login_marks_saved(monkeypatch):
     out = await qr_login.start_manual_login("douyin")
     session = qr_login._manual_sessions[out["session_id"]]
 
-    async def fake_logged_in(platform, ctx):
-        return True
-
     async def no_sleep(_):
         return None
 
-    monkeypatch.setattr(qr_login, "_manual_logged_in", fake_logged_in)
     monkeypatch.setattr(qr_login.asyncio, "sleep", no_sleep)
 
     await qr_login._watch_manual_login(out["session_id"], limit_seconds=3)
 
     assert session["saved"] is True
     assert session["status"] == "success"
+    assert session["closed"] is True  # 保存成功后自动关窗，不再挂到超时
+    assert "已自动关闭" in session["message"]
+
+
+async def test_watch_manual_login_timeout_keeps_window_open(monkeypatch):
+    """没检测到登录时不关窗：用户还能走完流程后点「我已登录」。"""
+    context = FakePersistentContext(pages=[FakePage()], cookies=[])
+    install_persistent(monkeypatch, context)
+    monkeypatch.setattr(qr_login.asyncio, "create_task", lambda coro: coro.close())
+    out = await qr_login.start_manual_login("douyin")
+    session = qr_login._manual_sessions[out["session_id"]]
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(qr_login.asyncio, "sleep", no_sleep)
+
+    await qr_login._watch_manual_login(out["session_id"], limit_seconds=2)
+
+    assert session["status"] == "expired"
+    assert session.get("closed") is not True
+    assert "立即保存" in session["message"]
+
+
+async def test_manual_cookie_state_ignores_empty_values(monkeypatch):
+    """登出后 cookie 只剩空值，不能被当成已登录。"""
+    ctx = FakePersistentContext(cookies=[{"name": "sessionid", "value": "", "domain": ".douyin.com"}])
+    ok, hits = await qr_login._manual_cookie_state("douyin", ctx)
+    assert ok is False
+    assert hits == []
+
+
+async def test_manual_cookie_state_accepts_sid_guard(monkeypatch):
+    """抖音有的场景只落 sid_guard，也算登录。"""
+    ctx = FakePersistentContext(cookies=[{"name": "sid_guard", "value": "abc", "domain": ".douyin.com"}])
+    ok, hits = await qr_login._manual_cookie_state("douyin", ctx)
+    assert ok is True
+    assert hits == ["sid_guard"]

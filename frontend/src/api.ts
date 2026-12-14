@@ -941,7 +941,7 @@ export const api = {
       { method: "POST" },
     ),
   getManualLoginStatus: (sessionId: string) =>
-    request<{ status: string; logged_in: boolean; saved: boolean; message: string }>(
+    request<{ status: string; logged_in: boolean; saved: boolean; closed: boolean; message: string }>(
       `/api/collection/login-headed/status/${sessionId}`,
     ),
   saveManualLogin: (sessionId: string) =>
