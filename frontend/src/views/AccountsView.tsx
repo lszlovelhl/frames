@@ -44,10 +44,28 @@ export default function AccountsView() {
   } | null>(null);
   const [verifyCode, setVerifyCode] = useState("");
 
+  // 多账号：每个平台的账号列表
+  type AccountRow = { id: string; label: string; has_cookie: boolean; last_used_at: string | null };
+  type AccountBook = { strategy: "rotate" | "manual"; active: string | null; accounts: AccountRow[] };
+  const [accounts, setAccounts] = useState<Record<string, AccountBook>>({});
+  const [newAccount, setNewAccount] = useState<{ platform: PlatformStatus; label: string } | null>(null);
+
   const load = useCallback(async () => {
     try {
       setError("");
-      setItems(await api.listPlatforms());
+      const list = await api.listPlatforms();
+      setItems(list);
+      const books = await Promise.all(
+        list.map(async (p) => {
+          try {
+            const book = await api.listAccounts(p.platform);
+            return [p.platform, { strategy: book.strategy, active: book.active, accounts: book.accounts }] as const;
+          } catch {
+            return [p.platform, { strategy: "manual" as const, active: null, accounts: [] }] as const;
+          }
+        }),
+      );
+      setAccounts(Object.fromEntries(books));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -92,10 +110,11 @@ export default function AccountsView() {
   }
 
   // 手动登录：持久窗口，人把辅助验证走完
-  async function startManualLogin(p: PlatformStatus) {
+  async function startManualLogin(p: PlatformStatus, accountId?: string) {
     setError("");
     try {
-      const r = await api.startManualLogin(p.platform);
+      const target = accountId ?? accounts[p.platform]?.active ?? undefined;
+      const r = await api.startManualLogin(p.platform, target);
       if (!r.ok) {
         setError(r.message || "打开窗口失败");
         return;
@@ -135,11 +154,32 @@ export default function AccountsView() {
     }, 2000);
   }
 
+  // 新建一个空账号，接着让它成为当前账号
+  async function createAccount() {
+    if (!newAccount) return;
+    const p = newAccount.platform;
+    const label = newAccount.label.trim();
+    setNewAccount(null);
+    setBusy(`acc:${p.platform}`);
+    try {
+      await api.createAccount(p.platform, label || undefined);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy("");
+    }
+  }
+
   // 扫码登录
   async function startQrLogin(p: PlatformStatus, headed = false) {
     setError("");
     try {
-      const result = await api.startQrLogin(p.platform, headed);
+      const result = await api.startQrLogin(
+        p.platform,
+        headed,
+        accounts[p.platform]?.active ?? undefined,
+      );
       // headed 默认 true：本机会弹出一个 Chrome 窗口，辅助验证要在那个窗口里做
       setQrLogin({
         platform: p,
@@ -213,6 +253,8 @@ export default function AccountsView() {
       <div className="flex flex-col gap-3">
         {items.map((p) => {
           const meta = STATUS_META[p.status] ?? STATUS_META.none;
+          const book = accounts[p.platform];
+          const rows = book?.accounts ?? [];
           return (
             <div key={p.platform} className="rounded-xl border border-[var(--separator-soft)] bg-[var(--bg-card)] p-4">
               <div className="flex items-start gap-3">
@@ -275,7 +317,7 @@ export default function AccountsView() {
                     {p.has_cookie && (
                       <button
                         onClick={() => run(`clear:${p.platform}`, () => api.clearPlatformCookies(p.platform), load)}
-                        className="rounded-lg bg-[var(--bg-hover)] px-2.5 py-1.5 text-xs text-[var(--text-3)] hover:bg-rose-400/10 hover:text-rose-300 disabled:opacity-50"
+                        className="rounded-lg border border-rose-400/30 bg-rose-500/12 px-2.5 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/22 hover:text-rose-200 disabled:opacity-50"
                         disabled={busy === `clear:${p.platform}`}
                       >
                         清除
@@ -285,10 +327,115 @@ export default function AccountsView() {
                   {busy === `detect:${p.platform}` && <span className="text-[11px] text-[var(--text-3)]">检测中…</span>}
                 </div>
               </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[var(--separator-soft)] pt-2.5">
+                <span className="mr-0.5 text-[11px] text-[var(--text-3)]">账号</span>
+                {rows.length === 0 && <span className="text-[11px] text-[var(--text-3)]">还没有账号，登录一次即建</span>}
+                {rows.map((a) => {
+                  const active = book?.active === a.id;
+                  return (
+                    <span
+                      key={a.id}
+                      className={`group inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition ${
+                        active
+                          ? "border-[var(--accent-line)] bg-[var(--accent-soft)] text-[var(--accent-hover)]"
+                          : "border-[var(--separator-soft)] bg-[var(--bg-hover)] text-[var(--text-2)]"
+                      }`}
+                    >
+                      <button
+                        onClick={() => run(`acc:${p.platform}`, () => api.activateAccount(p.platform, a.id), load)}
+                        title={a.has_cookie ? "设为当前采集账号" : "这个账号还没登录过"}
+                        className="inline-flex items-center gap-1"
+                      >
+                        {active && <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-hover)]" />}
+                        {a.label}
+                        {!a.has_cookie && <span className="text-[var(--text-3)]">· 未登录</span>}
+                      </button>
+                      <button
+                        onClick={() => startManualLogin(p, a.id)}
+                        title="重新登录这个账号"
+                        className="text-[var(--text-3)] hover:text-[var(--text-1)]"
+                      >
+                        ↻
+                      </button>
+                      <button
+                        onClick={() =>
+                          run(`acc:${p.platform}`, () => api.deleteAccount(p.platform, a.id), load)
+                        }
+                        title="删除这个账号"
+                        className="text-[var(--text-3)] hover:text-rose-300"
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  );
+                })}
+                <button
+                  onClick={() => setNewAccount({ platform: p, label: "" })}
+                  className="rounded-full border border-dashed border-[var(--separator)] px-2 py-0.5 text-[11px] text-[var(--text-2)] hover:border-[var(--accent-line)] hover:text-[var(--accent-hover)]"
+                >
+                  + 新增账号
+                </button>
+                {rows.length > 1 && (
+                  <button
+                    onClick={() =>
+                      run(`acc:${p.platform}`, () =>
+                        api.setAccountStrategy(p.platform, book?.strategy === "rotate" ? "manual" : "rotate"),
+                        load,
+                      )
+                    }
+                    title="轮替：每次抓取按最久未用挑账号，降低单账号风控；固定：一直用当前账号"
+                    className={`ml-1 rounded-full px-2 py-0.5 text-[11px] transition ${
+                      book?.strategy === "rotate"
+                        ? "bg-emerald-400/15 text-emerald-300"
+                        : "bg-[var(--bg-hover)] text-[var(--text-3)]"
+                    }`}
+                  >
+                    {book?.strategy === "rotate" ? "轮替使用" : "固定账号"}
+                  </button>
+                )}
+              </div>
             </div>
           );
         })}
       </div>
+
+      {/* 新增账号弹窗 */}
+      {newAccount && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-[var(--separator-soft)] bg-[var(--bg-elevated)] p-5">
+            <h3 className="text-base font-medium text-[var(--text-1)]">新增 {newAccount.platform.label} 账号</h3>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--text-3)]">
+              取个好认的名字（例如「主号」「测试号」）。建好后点该账号的 ↻ 或平台上的「手动登录」，登录态就写进这个账号。
+            </p>
+            <input
+              autoFocus
+              value={newAccount.label}
+              onChange={(e) => setNewAccount({ ...newAccount, label: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void createAccount();
+              }}
+              placeholder="账号名称"
+              className="mt-3 w-full rounded-lg border border-[var(--separator-soft)] bg-[var(--bg-card-hi)] px-3 py-2 text-sm text-[var(--text-1)] outline-none focus:border-[var(--accent-line)]"
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                onClick={() => setNewAccount(null)}
+                className="rounded-lg bg-[var(--bg-hover)] px-3 py-1.5 text-xs text-[var(--text-2)] hover:bg-[var(--bg-active)]"
+              >
+                取消
+              </button>
+              <button
+                onClick={() => void createAccount()}
+                disabled={busy === `acc:${newAccount.platform.platform}`}
+                className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-deep)] disabled:opacity-50"
+              >
+                建账号
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 导入弹窗 */}
       {editing && (

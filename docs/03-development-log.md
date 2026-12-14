@@ -896,3 +896,42 @@ run/stop && run/start --no-browser     # 后端改动：新增 ffbin/time_anchor
 - 实测 `login-headed/start` → 4s 后自动识别 → 保存 → 自动关窗（`status=success, saved=true, closed=true`）。
 - 实测 `POST /api/platforms/douyin/detect` 改走浏览器验证，10s 返回，不再因签名问题误判。
 - 清掉了被误存的游客 cookie（`douyin` 状态置 `none`），需重新登录一次拿真凭证。
+
+## 2026-12-14（晚）多账号池 + 蓝色基调 + 清空测试污染
+
+用户问了三件事：扫码登录到底修好没有、要多账号监控/轮替怎么加、界面高亮为什么发紫。
+
+### 1. 多账号：从"一个平台一份 cookie"改成账号池
+
+以前每个平台只有一份 `{platform}.cookies.txt`，换号＝覆盖，做不了多号监控，也没法轮替分摊风控。
+
+- 存储换成 `data/cookies/{platform}/{account_id}.cookies.txt`，账号表 `data/cookies/accounts.json`（`strategy` / `active` / `accounts[]`）。旧的单文件在首次访问时**自动迁移**成 `acc_default`（标签"默认账号"），不会丢登录态。
+- 轮替语义：`rotate` 挑**用得最少**的账号（同数看最久未用）；`manual` 恒定用 `active`。选号按 `uses` 计数而不是只比时间戳——同一秒建的两个号时间戳相等，只比时间会永远选同一个，轮替等于没做（这个坑当场踩到）。
+- 一次抓取里多处要 cookie，**8 秒内重复取用返回同一账号**，不中途换号。
+- `cookie_path()` 成为唯一入口，`downloader.py` / `hotlist.py` / `stats_refresh.py` 全都不用改。
+- 只读检查（看列表、算状态、清空）走 `_peek_path()`，**不推进轮替指针**；否则"刷新一下页面"就会把轮替顺序打乱。
+- 新接口：`GET/POST /api/platforms/{platform}/accounts`、`POST .../accounts/{id}/activate`、`DELETE .../accounts/{id}`、`POST .../strategy`；扫码/手动登录起点支持 `?account_id=&label=`。
+- 持久 profile 按账号隔离（`data/browser-profiles/{platform}/{account_id}`）：同一个 Chrome 用户目录里塞不进两个抖音号，登第二个只会拿回第一个的会话，所以换号必须新账号新 profile——这是刻意的产品约束。
+- 同名账号自动加序号（"小号" → "小号 2"），否则页面上两个小号分不清谁是谁。
+- 没有 cookie 时平台状态里的旧提示（"已保存登录态，待抓取验证"）会被清掉，避免卡片上写着已登录、实际一个账号都没有。
+
+### 2. 界面：紫→蓝，危险按钮默认红
+
+- 根因不是配色表，是 `.liquid-pill`（侧栏/底栏激活项）叠了 `filter: url(#lq-lens)`（SVG 位移+色差）和 `brightness(1.3)`，把蓝推成紫。删掉折射滤镜与提亮，改 `blur(18px) saturate(130%)`。
+- `:root` 补了蓝阶 primitive（`--blue-300…--blue-700`）与语义 token（`--accent` / `--accent-hover` / `--accent-soft` / `--accent-line` / `--accent-deep`），组件只引用语义 token。
+- `CreateView` / `ResultPanels` 里的 violet/indigo 保留：那是叙事角色分类色带，一色一义，不是主题色。
+- 「清除」按钮改默认红底红字，不再只 hover 才红。
+
+### 3. 修掉一个测试污染真库的老问题
+
+`test_qr_login.py` 的假 context 给了一枚 `sessionid_ss`，保存逻辑照真写 `data/cookies/`，**跑一次测试就在真实库里多出一个"账号1"假登录态**（两次测试跑出两个）。之前那两个"已导入待验证"的抖音卡就是这么来的。
+
+- `tests/conftest.py` 加 autouse fixture，把 `COOKIE_DIR / STATE_FILE / ACCOUNTS_FILE` 全指向 tmp，测试不再碰真库。
+- 顺手修 `_save_manual_cookies()` 回读：文件不存在时不再抛 `FileNotFoundError`，走"回读为空"的失败分支；两个假 `save_cookies` 改成真落一个文件，回读校验才算被测到。
+- 清掉了库里两个假抖音账号，抖音回到"未配置"，等真实扫码。
+
+### 验证
+
+- `pytest -q` 全绿（新增 `tests/test_cookies_accounts.py` 8 项：迁移、二账号自动转轮替、轮替交替、8 秒粘滞、固定账号、删除回退、清单个账号不影响平台、按标签建号）。
+- `ruff check app tests` 零告警；`npm run build` 通过。
+- Playwright 走查（headless）：账号页蓝调生效、账号 chip 条/新增账号弹窗/清除按钮默认红均正常，控制台无报错。

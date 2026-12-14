@@ -32,6 +32,42 @@ async def save_platform_cookies(platform: str, body: CookieBody):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/{platform}/accounts")
+async def list_platform_accounts(platform: str):
+    """平台下的账号列表（多账号/轮替）。"""
+    return cookies.list_accounts(platform)
+
+
+@router.post("/{platform}/accounts")
+async def create_platform_account(platform: str, body: dict | None = None):
+    """新建空账号（随后扫码/手动登录写进去）。"""
+    label = (body or {}).get("label")
+    aid = cookies.create_account(platform, label)
+    return {"ok": True, "account_id": aid, **cookies.list_accounts(platform)}
+
+
+@router.post("/{platform}/accounts/{account_id}/activate")
+async def activate_platform_account(platform: str, account_id: str):
+    try:
+        return {"ok": True, **cookies.activate_account(platform, account_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete("/{platform}/accounts/{account_id}")
+async def delete_platform_account(platform: str, account_id: str):
+    return {"ok": True, **cookies.delete_account(platform, account_id)}
+
+
+@router.post("/{platform}/strategy")
+async def set_platform_strategy(platform: str, body: dict):
+    """切换账号使用策略：rotate（轮替） / manual（固定当前账号）。"""
+    try:
+        return {"ok": True, **cookies.set_strategy(platform, body.get("strategy", "rotate"))}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/{platform}/detect")
 async def detect_platform(platform: str):
     # 真实验证cookie是否有效

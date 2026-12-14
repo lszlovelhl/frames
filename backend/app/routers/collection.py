@@ -219,14 +219,21 @@ async def manual_search(payload: dict):
 # ---------- 扫码登录 ----------
 
 @router.post("/qr-login/start/{platform}")
-async def start_qr_login(platform: str, headed: bool = True):
+async def start_qr_login(
+    platform: str,
+    headed: bool = True,
+    account_id: str | None = None,
+    label: str | None = None,
+):
     """启动扫码登录，返回二维码图片。
 
     默认且有头是硬要求：无头截图里的二维码与页面实时码不同步，扫了必然失效；
     有头窗口里的码才是实时的，用户直接对窗口扫。
     """
     try:
-        result = await qr_login.start_qr_login(platform, headed=headed)
+        result = await qr_login.start_qr_login(
+            platform, headed=headed, account_id=account_id, label=label
+        )
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"启动扫码登录失败: {str(e)}")
@@ -245,10 +252,14 @@ async def escalate_qr_login(session_id: str):
 
 
 @router.post("/login-headed/start/{platform}")
-async def start_login_headed(platform: str):
+async def start_login_headed(
+    platform: str,
+    account_id: str | None = None,
+    label: str | None = None,
+):
     """拉起持久化有头 Chrome，让用户手动走完扫码→辅助验证→记住登录。"""
     try:
-        return await qr_login.start_manual_login(platform)
+        return await qr_login.start_manual_login(platform, account_id=account_id, label=label)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"打开登录窗口失败: {str(e)}")
 

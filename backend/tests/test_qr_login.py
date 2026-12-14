@@ -453,7 +453,7 @@ async def test_check_bilibili_success_saves_cookies(monkeypatch):
     httpx_mod = install_httpx(monkeypatch, payload={"code": 0, "data": {"isLogin": True}})
     saved = {}
     monkeypatch.setattr(qr_login.cookie_store, "save_cookies",
-                        lambda platform, text: saved.update(platform=platform, text=text))
+                        lambda platform, text, **kw: saved.update(platform=platform, text=text))
 
     await qr_login._check_login_status("s1")
 
@@ -524,7 +524,7 @@ async def test_check_douyin_success_requires_nickname(monkeypatch):
     install_httpx(monkeypatch, payload={"status_code": 0, "user": {"nickname": "龙"}})
     saved = {}
     monkeypatch.setattr(qr_login.cookie_store, "save_cookies",
-                        lambda platform, text: saved.update(platform=platform))
+                        lambda platform, text, **kw: saved.update(platform=platform))
 
     await qr_login._check_login_status("s1")
 
@@ -835,7 +835,7 @@ async def test_check_douyin_cookie_login_wins_when_profile_self_fails(monkeypatc
     install_async(monkeypatch)
     saved = {}
     monkeypatch.setattr(
-        qr_login.cookie_store, "save_cookies", lambda p, t: saved.update(platform=p, text=t) or {}
+        qr_login.cookie_store, "save_cookies", lambda p, t, **kw: saved.update(platform=p, text=t) or {}
     )
 
     await qr_login._check_login_status("s1")
@@ -970,9 +970,12 @@ async def test_start_manual_login_uses_persistent_headed_profile(monkeypatch):
     pw = install_persistent(monkeypatch, context)
     saved = {}
 
-    def fake_save(platform, text):
+    def fake_save(platform, text, **kw):
         saved["platform"] = platform
         saved["text"] = text
+        path = qr_login.cookie_store.cookie_path(platform)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
         return {}
 
     monkeypatch.setattr(qr_login.cookie_store, "save_cookies", fake_save)
@@ -982,10 +985,10 @@ async def test_start_manual_login_uses_persistent_headed_profile(monkeypatch):
 
     assert out["ok"] is True
     assert pw.launch_kw["headless"] is False
-    assert pw.launch_kw["user_data_dir"].endswith("browser-profiles/douyin")
+    assert pw.launch_kw["user_data_dir"].endswith("browser-profiles/douyin/default")
     session = qr_login._manual_sessions[out["session_id"]]
     assert session["status"] == "waiting"
-    assert session["profile"].endswith("douyin")
+    assert session["profile"].endswith("douyin/default")
     saved.clear()
 
 
@@ -994,9 +997,12 @@ async def test_save_manual_login_writes_cookie_and_closes(monkeypatch):
     pw = install_persistent(monkeypatch, context)
     captured = {}
 
-    def fake_save(platform, text):
+    def fake_save(platform, text, **kw):
         captured["platform"] = platform
         captured["text"] = text
+        path = qr_login.cookie_store.cookie_path(platform)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
         return {}
 
     monkeypatch.setattr(qr_login.cookie_store, "save_cookies", fake_save)
@@ -1031,7 +1037,13 @@ async def test_save_manual_login_without_cookie_reports_error(monkeypatch):
 async def test_watch_manual_login_marks_saved(monkeypatch):
     context = FakePersistentContext(pages=[FakePage()])
     install_persistent(monkeypatch, context)
-    monkeypatch.setattr(qr_login.cookie_store, "save_cookies", lambda p, t: {})
+    def fake_save(p, t, **kw):
+        path = qr_login.cookie_store.cookie_path(p)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(t, encoding="utf-8")
+        return {}
+
+    monkeypatch.setattr(qr_login.cookie_store, "save_cookies", fake_save)
     monkeypatch.setattr(qr_login.asyncio, "create_task", lambda coro: coro.close())
     out = await qr_login.start_manual_login("douyin")
     session = qr_login._manual_sessions[out["session_id"]]

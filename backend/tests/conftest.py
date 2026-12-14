@@ -11,6 +11,24 @@ import pytest
 from app.services.three_layer.validate import ENUM_FALLBACK, Validator, Verdict
 
 
+@pytest.fixture(autouse=True)
+def _isolated_cookie_store(tmp_path, monkeypatch):
+    """cookie 池是实打实的磁盘状态，测试必须挪进临时目录。
+
+    之前踩过：扫码登录的假对象给了一枚 ``sessionid_ss``，保存逻辑照写
+    ``data/cookies/``，跑一次测试就在真实库里多出一个"账号1"假登录态。
+    """
+    from app.media import cookies
+
+    root = tmp_path / "cookies"
+    monkeypatch.setattr(cookies, "COOKIE_DIR", root)
+    monkeypatch.setattr(cookies, "STATE_FILE", root / "state.json")
+    monkeypatch.setattr(cookies, "ACCOUNTS_FILE", root / "accounts.json")
+    cookies._recent_pick.clear()
+    yield
+    cookies._recent_pick.clear()
+
+
 @pytest.fixture
 def whitelists() -> dict[str, set[str]]:
     wl = {k: set(v) for k, v in ENUM_FALLBACK.items()}

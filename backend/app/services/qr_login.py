@@ -168,7 +168,12 @@ async def _douyin_logged_in_in_page(page) -> bool:
     return data.get("status_code") == 0 and bool(user.get("nickname"))
 
 
-async def start_qr_login(platform: str, headed: bool = True) -> dict:
+async def start_qr_login(
+    platform: str,
+    headed: bool = True,
+    account_id: str | None = None,
+    label: str | None = None,
+) -> dict:
     """启动扫码登录流程，返回会话ID和二维码图片。
 
     **必须是有头模式**：无头截出来的二维码是静态图，跟页面里定时刷新的实时码不同步，
@@ -188,6 +193,8 @@ async def start_qr_login(platform: str, headed: bool = True) -> dict:
     
     session = {
         "platform": platform,
+        "account_id": account_id,
+        "account_label": label,
         "status": "waiting",  # waiting / waiting_verify / success / expired
         "phase": "qr",  # qr / scanned / verify / success / expired
         "verify_kind": None,  # sms / slider / unknown
@@ -554,7 +561,14 @@ async def _check_login_status(session_id: str):
                     session["save_login_clicked"] = await _confirm_save_login(page)
                     await asyncio.sleep(1.0)
                 cookies = await session["context"].cookies()
-                cookie_store.save_cookies(platform, _cookies_to_netscape(cookies))
+                saved = cookie_store.save_cookies(
+                    platform,
+                    _cookies_to_netscape(cookies),
+                    account_id=session.get("account_id"),
+                    label=session.get("account_label"),
+                )
+                session["account_id"] = (saved or {}).get("account_id")
+                session["account_label"] = None
                 _set_phase(session, "success")
                 logger.info("扫码登录成功: %s", platform)
                 break
@@ -761,7 +775,11 @@ async def _manual_logged_in(platform: str, context) -> bool:
     return ok
 
 
-async def start_manual_login(platform: str) -> dict:
+async def start_manual_login(
+    platform: str,
+    account_id: str | None = None,
+    label: str | None = None,
+) -> dict:
     """拉起持久化有头窗口，交给用户手动完成整条登录链路。"""
     if platform not in _LOGIN_URLS:
         raise ValueError(f"不支持平台 {platform}")
@@ -769,7 +787,8 @@ async def start_manual_login(platform: str) -> dict:
     from playwright.async_api import async_playwright
 
     session_id = uuid.uuid4().hex
-    profile_dir = _PROFILE_ROOT / platform
+    # 一个账号一个 profile：同一 profile 里登录第二个号只会拿回第一个号的会话
+    profile_dir = _PROFILE_ROOT / platform / (account_id or "default")
     profile_dir.mkdir(parents=True, exist_ok=True)
 
     pw = await async_playwright().start()
@@ -801,6 +820,8 @@ async def start_manual_login(platform: str) -> dict:
         "status": "waiting",
         "logged_in": False,
         "saved": False,
+        "account_id": account_id,
+        "account_label": label,
         "profile": str(profile_dir),
         "message": "窗口已打开：扫码 → 手机确认 → 完成辅助验证 → 选「是」记住登录",
     }
@@ -810,6 +831,8 @@ async def start_manual_login(platform: str) -> dict:
         "ok": True,
         "session_id": session_id,
         "platform": platform,
+        "account_id": account_id,
+        "label": label,
         "profile": str(profile_dir),
         "message": session["message"],
     }
@@ -867,13 +890,23 @@ async def _save_manual_cookies(session: dict) -> dict:
                 ),
                 "cookie_names": names,
             }
-        cookie_store.save_cookies(session["platform"], _cookies_to_netscape(cookies))
+        saved = cookie_store.save_cookies(
+            session["platform"],
+            _cookies_to_netscape(cookies),
+            account_id=session.get("account_id"),
+            label=session.get("account_label"),
+        )
+        aid = (saved or {}).get("account_id")
+        session["account_id"] = aid
+        session["account_label"] = None  # 标签只在新建时用一次
         # 落盘后回读，断了"写了但状态没变"的假成功
-        path = cookie_store.cookie_path(session["platform"])
-        lines = [
-            ln for ln in path.read_text(encoding="utf-8", errors="ignore").splitlines()
-            if ln and not ln.startswith("#")
-        ]
+        path = (
+            cookie_store.account_path(session["platform"], aid)
+            if aid
+            else cookie_store.cookie_path(session["platform"])
+        )
+        raw = path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""
+        lines = [ln for ln in raw.splitlines() if ln and not ln.startswith("#")]
         if not lines:
             return {"ok": False, "message": "cookie 写入后回读为空，请重试"}
         logger.info(

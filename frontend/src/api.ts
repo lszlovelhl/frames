@@ -13,6 +13,16 @@ function authHeader(): Record<string, string> {
   }
 }
 
+/** 把可选参数拼成查询串，空值直接丢掉。 */
+function qs(params: Record<string, string | number | null | undefined>): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== "") sp.set(k, String(v));
+  }
+  const str = sp.toString();
+  return str ? `?${str}` : "";
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(`${BASE}${path}`, {
     // 外网隧道前面有一道访问口令（HTTP Basic），XHR 必须显式带上凭证才会重放
@@ -928,16 +938,34 @@ export const api = {
     request<{ ok: boolean; message: string }>(`/api/collection/qr-login/escalate/${sessionId}`, {
       method: "POST",
     }),
-  startQrLogin: (platform: string, headed = true) =>
+  startQrLogin: (platform: string, headed = true, accountId?: string, label?: string) =>
     request<QrLoginState>(
-      `/api/collection/qr-login/start/${platform}${headed ? "?headed=true" : ""}`,
+      `/api/collection/qr-login/start/${platform}${qs({ headed: headed ? "true" : "", account_id: accountId, label })}`,
       { method: "POST" },
     ),
   getQrLoginStatus: (sessionId: string) =>
     request<QrLoginState>(`/api/collection/qr-login/status/${sessionId}`),
-  startManualLogin: (platform: string) =>
+  listAccounts: (platform: string) =>
+    request<{ platform: string; strategy: "rotate" | "manual"; active: string | null; accounts: { id: string; label: string; has_cookie: boolean; created_at: string | null; last_used_at: string | null }[] }>(
+      `/api/platforms/${platform}/accounts`,
+    ),
+  createAccount: (platform: string, label?: string) =>
+    request<{ ok: boolean; account_id: string }>(`/api/platforms/${platform}/accounts`, {
+      method: "POST",
+      body: JSON.stringify({ label }),
+    }),
+  activateAccount: (platform: string, accountId: string) =>
+    request<{ ok: boolean }>(`/api/platforms/${platform}/accounts/${accountId}/activate`, { method: "POST" }),
+  deleteAccount: (platform: string, accountId: string) =>
+    request<{ ok: boolean }>(`/api/platforms/${platform}/accounts/${accountId}`, { method: "DELETE" }),
+  setAccountStrategy: (platform: string, strategy: "rotate" | "manual") =>
+    request<{ ok: boolean }>(`/api/platforms/${platform}/strategy`, {
+      method: "POST",
+      body: JSON.stringify({ strategy }),
+    }),
+  startManualLogin: (platform: string, accountId?: string, label?: string) =>
     request<{ ok: boolean; session_id: string; platform: string; message: string; profile: string }>(
-      `/api/collection/login-headed/start/${platform}`,
+      `/api/collection/login-headed/start/${platform}${qs({ account_id: accountId, label })}`,
       { method: "POST" },
     ),
   getManualLoginStatus: (sessionId: string) =>

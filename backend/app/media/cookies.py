@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import time
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,6 +26,9 @@ logger = logging.getLogger(__name__)
 DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
 COOKIE_DIR = DATA_DIR / "cookies"
 STATE_FILE = COOKIE_DIR / "state.json"
+ACCOUNTS_FILE = COOKIE_DIR / "accounts.json"
+PICK_CACHE_SECONDS = 8  # 同一作业内连续取用不换号，避免一次抓取横跨两个账号
+_recent_pick: dict[str, tuple[float, str]] = {}
 STALE_DAYS = 90  # cookie 超过该天数未成功使用视为过期
 
 PLATFORMS = [
@@ -54,20 +58,239 @@ def _save_state(state: dict) -> None:
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _account_dir(platform: str) -> Path:
+    return COOKIE_DIR / platform
+
+
+def account_path(platform: str, account_id: str) -> Path:
+    return _account_dir(platform) / f"{account_id}.cookies.txt"
+
+
+def _load_accounts() -> dict:
+    if not ACCOUNTS_FILE.exists():
+        return {}
+    try:
+        return json.loads(ACCOUNTS_FILE.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _save_accounts(data: dict) -> None:
+    COOKIE_DIR.mkdir(parents=True, exist_ok=True)
+    ACCOUNTS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _ensure_accounts(platform: str) -> tuple[dict, dict]:
+    """取平台账号表；首次访问时把旧的单文件 cookie 迁移成一个账号。"""
+    data = _load_accounts()
+    rec = data.get(platform) or {}
+    if rec.get("accounts"):
+        return data, rec
+
+    accounts: list[dict] = []
+    legacy = COOKIE_DIR / f"{platform}.cookies.txt"
+    if legacy.exists() and legacy.stat().st_size > 0:
+        aid = "acc_default"
+        target = account_path(platform, aid)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            target.write_text(legacy.read_text(encoding="utf-8", errors="ignore"), encoding="utf-8")
+        accounts.append({"id": aid, "label": "默认账号", "created_at": _now(), "last_used_at": None})
+
+    rec = {
+        "strategy": "rotate" if len(accounts) > 1 else "manual",
+        "active": accounts[0]["id"] if accounts else None,
+        "accounts": accounts,
+    }
+    data[platform] = rec
+    _save_accounts(data)
+    return data, rec
+
+
+def list_accounts(platform: str) -> dict:
+    """账号列表（不含 cookie 内容），附带每个账号是否还有文件。"""
+    _, rec = _ensure_accounts(platform)
+    items = []
+    for a in rec.get("accounts", []):
+        p = account_path(platform, a["id"])
+        items.append(
+            {
+                "id": a["id"],
+                "label": a.get("label") or a["id"],
+                "has_cookie": p.exists() and p.stat().st_size > 0,
+                "created_at": a.get("created_at"),
+                "last_used_at": a.get("last_used_at"),
+            }
+        )
+    return {
+        "platform": platform,
+        "strategy": rec.get("strategy", "manual"),
+        "active": rec.get("active"),
+        "accounts": items,
+    }
+
+
+def _unique_label(existing: list[str], want: str) -> str:
+    """同名账号自动加序号：页面上两个"小号"分不清是谁。"""
+    if want not in existing:
+        return want
+    n = 2
+    while f"{want} {n}" in existing:
+        n += 1
+    return f"{want} {n}"
+
+
+def create_account(platform: str, label: str | None = None) -> str:
+    """新建一个空账号，返回 id。"""
+    data, rec = _ensure_accounts(platform)
+    accounts = rec.setdefault("accounts", [])
+    idx = len(accounts) + 1
+    aid = f"acc_{uuid.uuid4().hex[:8]}"
+    accounts.append(
+        {
+            "id": aid,
+            "label": _unique_label([a["label"] for a in accounts], label or f"账号{idx}"),
+            "created_at": _now(),
+            "last_used_at": None,
+        }
+    )
+    rec["active"] = rec.get("active") or aid
+    if len(rec["accounts"]) > 1:
+        rec["strategy"] = "rotate"
+    data[platform] = rec
+    _save_accounts(data)
+    return aid
+
+
+def set_strategy(platform: str, strategy: str) -> dict:
+    if strategy not in ("rotate", "manual"):
+        raise ValueError("strategy 只能是 rotate 或 manual")
+    data, rec = _ensure_accounts(platform)
+    rec["strategy"] = strategy
+    data[platform] = rec
+    _save_accounts(data)
+    return list_accounts(platform)
+
+
+def activate_account(platform: str, account_id: str) -> dict:
+    data, rec = _ensure_accounts(platform)
+    if account_id not in {a["id"] for a in rec.get("accounts", [])}:
+        raise ValueError("账号不存在")
+    rec["active"] = account_id
+    data[platform] = rec
+    _save_accounts(data)
+    return list_accounts(platform)
+
+
+def delete_account(platform: str, account_id: str) -> dict:
+    data, rec = _ensure_accounts(platform)
+    rec["accounts"] = [a for a in rec.get("accounts", []) if a["id"] != account_id]
+    try:
+        account_path(platform, account_id).unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        pass
+    if rec.get("active") == account_id:
+        rec["active"] = rec["accounts"][0]["id"] if rec["accounts"] else None
+    data[platform] = rec
+    _save_accounts(data)
+    return list_accounts(platform)
+
+
+def _pick_account(platform: str, advance: bool = True) -> str | None:
+    """按策略选账号：rotate=用得最少的（同数看最久未用），manual=当前激活。
+
+    用 ``uses`` 计数而不是只比时间戳：同一秒内建的两个账号时间戳会相等，
+    只比时间就永远选同一个，轮替形同虚设。
+    """
+    data, rec = _ensure_accounts(platform)
+    accounts = [a for a in rec.get("accounts", []) if account_path(platform, a["id"]).exists()]
+    if not accounts:
+        return None
+    if rec.get("strategy") == "manual" or len(accounts) == 1:
+        return rec.get("active") or accounts[0]["id"]
+
+    accounts.sort(key=lambda a: (a.get("uses", 0), a.get("last_used_at") or ""))
+    chosen = accounts[0]
+    if advance:
+        chosen["uses"] = chosen.get("uses", 0) + 1
+        chosen["last_used_at"] = _now()
+        rec["active"] = chosen["id"]
+        data[platform] = rec
+        _save_accounts(data)
+    return chosen["id"]
+
+
+def _peek_path(platform: str) -> Path:
+    """当前账号的 cookie 文件，但不推进轮替（供只读检查/清空使用）。"""
+    aid = _pick_account(platform, advance=False)
+    return account_path(platform, aid) if aid else _account_dir(platform) / "acc_default.cookies.txt"
+
+
 def cookie_path(platform: str) -> Path:
-    return COOKIE_DIR / f"{platform}.cookies.txt"
+    """当前该用的 cookie 文件（轮替策略下轮着来），所有读取方共用。
+
+    8 秒内重复取用返回同一个账号：一次抓取里多处要 cookie，不能中途换号。
+    """
+    now = time.time()
+    hit = _recent_pick.get(platform)
+    if hit and now - hit[0] < PICK_CACHE_SECONDS:
+        aid = hit[1]
+    else:
+        aid = _pick_account(platform)
+        if aid:
+            _recent_pick[platform] = (now, aid)
+    if not aid:
+        return _account_dir(platform) / "acc_default.cookies.txt"
+    return account_path(platform, aid)
 
 
 def _cookie_mtime(platform: str) -> int | None:
-    p = cookie_path(platform)
+    """任一账号有 cookie 就算有（多账号下当前账号可能刚好为空）。
+
+    只读状态，不能推进轮替指针，否则"看一下列表"就会打乱轮替顺序。
+    """
+    _, rec = _ensure_accounts(platform)
+    stamps = [
+        int(account_path(platform, a["id"]).stat().st_mtime)
+        for a in rec.get("accounts", [])
+        if account_path(platform, a["id"]).exists()
+        and account_path(platform, a["id"]).stat().st_size > 0
+    ]
+    p = _peek_path(platform)
     if p.exists() and p.stat().st_size > 0:
-        return int(p.stat().st_mtime)
-    return None
+        stamps.append(int(p.stat().st_mtime))
+    return max(stamps) if stamps else None
 
 
-def _basic_structure_ok(platform: str) -> bool:
-    """结构性探测：cookie 文件是否有该平台登录凭证字段。"""
-    p = cookie_path(platform)
+_CRED_KEYS = {
+    "douyin": ("sessionid", "passport_csrf_token", "ttwid"),
+    "xiaohongshu": ("web_session", "a1", "webId"),
+    "bilibili": ("SESSDATA", "bili_jct", "buvid3"),
+    "youtube": ("SID", "HSID", "SSID", "__Secure-1PSID"),
+    "wechat": ("wxsid", "data_ticket", "hy_token"),  # hy_token 为元宝解析接口登录态字段
+}
+
+
+def _basic_structure_ok(platform: str, any_account: bool = True) -> bool:
+    """结构性探测：cookie 文件是否有该平台登录凭证字段。
+
+    ``any_account=True``（默认）时任一账号有凭证即通过，避免多账号下
+    当前账号刚好是空文件就把整个平台判成过期。
+    """
+    if any_account:
+        _, rec = _ensure_accounts(platform)
+        for a in rec.get("accounts", []):
+            p_candidate = account_path(platform, a["id"])
+            if p_candidate.exists() and p_candidate.stat().st_size > 0:
+                try:
+                    text_candidate = p_candidate.read_text(encoding="utf-8", errors="ignore")
+                except Exception:  # noqa: BLE001
+                    continue
+                if any(k in text_candidate for k in _CRED_KEYS.get(platform, ())):
+                    return True
+        return False
+
+    p = _peek_path(platform)
     if not p.exists():
         return False
     try:
@@ -95,13 +318,18 @@ def get_status(platform: str) -> dict:
         state = _load_state()
         state[platform] = st
         _save_state(state)
-    updated = st.get("updated_at")
+    note = st.get("note", "")
+    if not mtime:
+        # 没有账号/没有 cookie 时，旧的"已保存登录态"提示会误导，直接清掉
+        note = ""
+        updated = None
+    updated = st.get("updated_at") if mtime else None
     if mtime and updated is None:
         updated = datetime.fromtimestamp(mtime, tz=UTC).isoformat()
     return {
         "platform": platform,
         "status": status,
-        "note": st.get("note", ""),
+        "note": note,
         "last_success_at": st.get("last_success_at"),
         "last_fail_at": st.get("last_fail_at"),
         "updated_at": updated,
@@ -163,15 +391,44 @@ def _ensure_netscape(text: str) -> str:
     return "\n".join(lines)
 
 
-def save_cookies(platform: str, text: str) -> dict:
-    """保存/更新登录态（Netscape cookies.txt 文本，兼容浏览器扩展导出的 JSON 数组自动转换）。"""
+def save_cookies(
+    platform: str,
+    text: str,
+    account_id: str | None = None,
+    label: str | None = None,
+) -> dict:
+    """保存/更新登录态。
+
+    ``account_id`` 指定写入哪个账号；``label`` 给了就新建一个账号再写；
+    都不给则覆盖当前账号（兼容旧的单账号用法）。
+    """
     if platform not in {p["platform"] for p in PLATFORMS}:
         raise ValueError(f"不支持平台 {platform}")
     text = _ensure_netscape(text).strip()
     if not text:
         raise ValueError("内容为空")
-    COOKIE_DIR.mkdir(parents=True, exist_ok=True)
-    cookie_path(platform).write_text(text, encoding="utf-8")
+
+    data, rec = _ensure_accounts(platform)
+    if label:
+        aid = create_account(platform, label)
+        _, rec = _ensure_accounts(platform)
+    else:
+        aid = account_id or rec.get("active") or (_pick_account(platform) if rec.get("accounts") else None)
+        if not aid:
+            aid = create_account(platform)
+            _, rec = _ensure_accounts(platform)
+
+    target = account_path(platform, aid)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    for a in rec.get("accounts", []):
+        if a["id"] == aid:
+            a["last_used_at"] = _now()
+    rec["active"] = aid
+    if len(rec.get("accounts", [])) > 1 and rec.get("strategy") == "manual":
+        rec["strategy"] = "manual"
+    data[platform] = rec
+    _save_accounts(data)
 
     state = _load_state()
     rec = {
@@ -186,12 +443,24 @@ def save_cookies(platform: str, text: str) -> dict:
         rec["note"] = "未识别到该平台登录凭证字段，请确认导出的是 Netscape 格式 cookies（需含该平台登录后的关键 cookie）"
     state[platform] = rec
     _save_state(state)
-    return get_status(platform)
+    return {**get_status(platform), "account_id": aid}
 
 
-def clear_cookies(platform: str) -> None:
-    """清除登录态：状态置 none，cookie 内容清空（保留空文件以便状态一致）。"""
-    p = cookie_path(platform)
+def clear_cookies(platform: str, account_id: str | None = None) -> None:
+    """清除登录态。给 ``account_id`` 只清那个账号。"""
+    if account_id:
+        delete_account(platform, account_id)
+        remaining = list_accounts(platform)["accounts"]
+        if remaining:
+            # 还有别的账号：平台状态按剩余账号重算
+            if _basic_structure_ok(platform):
+                state = _load_state()
+                state[platform] = {"status": "imported", "note": "仍有可用账号", "updated_at": _now()}
+                _save_state(state)
+            else:
+                mark_expired(platform, "剩余账号没有登录凭证")
+            return
+    p = _peek_path(platform)
     try:
         p.write_text("", encoding="utf-8")
     except Exception:  # noqa: BLE001
