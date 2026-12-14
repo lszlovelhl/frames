@@ -6,14 +6,16 @@
 """
 
 import asyncio
+import hmac
 import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.responses import RedirectResponse
 from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -161,6 +163,45 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="帧间 Frames API", version="0.3.0", lifespan=lifespan)
+
+# 公网暴露时的第一道门：设置 FRAMES_GATE=<口令> 后整站要口令。
+# 本项目是单机自用设计，拆解等接口不校验应用内登录态，直接挂隧道等于把
+# "烧 API 额度"的按钮交给全网。口令走 cookie（?g=<口令> 首次写入，或
+# 请求头 x-frames-gate），浏览器 XHR 会自动带 cookie，不像 Basic 那样
+# 需要每次挑战。
+_GATE = os.getenv("FRAMES_GATE", "").strip()
+_GATE_PUBLIC = ("/api/health", "/favicon.ico")
+
+
+@app.middleware("http")
+async def _gate(request, call_next):
+    if not _GATE:
+        return await call_next(request)
+    path = request.url.path
+    if path in _GATE_PUBLIC or path.startswith("/assets"):
+        return await call_next(request)
+
+    q = request.query_params.get("g", "")
+    if q and hmac.compare_digest(q, _GATE):
+        clean = str(request.url.remove_query_params("g"))
+        resp = RedirectResponse(clean, status_code=303)
+        resp.set_cookie(
+            "frames_gate", _GATE, max_age=7 * 86400, httponly=True, samesite="lax"
+        )
+        return resp
+
+    got = request.cookies.get("frames_gate") or request.headers.get("x-frames-gate", "")
+    if got and hmac.compare_digest(got, _GATE):
+        return await call_next(request)
+
+    detail = "需要访问口令：把管理员给你的链接原样打开（链接里带口令）"
+    if path.startswith("/api"):
+        return Response(
+            '{"detail":"' + detail + '"}',
+            status_code=401,
+            media_type="application/json",
+        )
+    return Response(detail, status_code=401, media_type="text/plain; charset=utf-8")
 
 # 开发期允许前端本地调试；生产同源由前端相对路径规避，此处兜底本地/局域网部署
 app.add_middleware(

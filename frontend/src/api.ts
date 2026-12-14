@@ -15,6 +15,8 @@ function authHeader(): Record<string, string> {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(`${BASE}${path}`, {
+    // 外网隧道前面有一道访问口令（HTTP Basic），XHR 必须显式带上凭证才会重放
+    credentials: "include",
     ...init,
     headers: {
       "Content-Type": "application/json",
