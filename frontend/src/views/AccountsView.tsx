@@ -1,6 +1,46 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type PlatformStatus } from "../api";
 
+type AccountRow = {
+  id: string;
+  label: string;
+  name?: string | null;
+  has_avatar?: boolean;
+  has_cookie: boolean;
+  last_used_at: string | null;
+};
+type AccountBook = { strategy: "rotate" | "manual"; active: string | null; accounts: AccountRow[] };
+
+/** 账号头像：要带 token 取，先转 blob，再在本地缓存，避免每次渲染重拉。 */
+const avatarCache = new Map<string, string | null>();
+
+function AccountAvatar({ platform, account }: { platform: string; account: AccountRow }) {
+  const key = `${platform}:${account.id}`;
+  const [src, setSrc] = useState<string | null>(avatarCache.get(key) ?? null);
+
+  useEffect(() => {
+    if (!account.has_avatar || avatarCache.has(key)) return;
+    let alive = true;
+    void api.fetchAccountAvatar(platform, account.id).then((url) => {
+      // 只缓存成功结果：之前没有头像时缓存 null，登录后拿到头像会永远不刷新
+      if (url) avatarCache.set(key, url);
+      if (alive) setSrc(url);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [key, platform, account.id, account.has_avatar]);
+
+  if (!src) {
+    return (
+      <span className="flex h-4 w-4 items-center justify-center rounded-full bg-[var(--bg-active)] text-[9px] text-[var(--text-3)]">
+        {(account.name || account.label || "?").slice(0, 1)}
+      </span>
+    );
+  }
+  return <img src={src} alt="" className="h-4 w-4 rounded-full object-cover" />;
+}
+
 const STATUS_META: Record<PlatformStatus["status"], { label: string; cls: string }> = {
   none: { label: "未配置", cls: "bg-zinc-500/15 text-[var(--text-2)]" },
   imported: { label: "已导入待验证", cls: "bg-[var(--accent)]/10 text-sky-300" },
@@ -21,18 +61,6 @@ export default function AccountsView() {
   const [editing, setEditing] = useState<PlatformStatus | null>(null);
   const [cookiesText, setCookiesText] = useState("");
   
-  // 扫码登录状态
-  const [qrLogin, setQrLogin] = useState<{
-    platform: PlatformStatus;
-    sessionId: string;
-    qrImage: string;
-    status: string;
-    phase?: string;
-    hint?: string;
-    verifyKind?: string | null;
-    headed?: boolean;
-  } | null>(null);
-  const [escalating, setEscalating] = useState(false);
   // 手动登录（持久窗口）：扫码→确认→辅助验证→记住登录 全在人手里
   const [manual, setManual] = useState<{
     sessionId: string;
@@ -42,11 +70,8 @@ export default function AccountsView() {
     saved: boolean;
     closed?: boolean;
   } | null>(null);
-  const [verifyCode, setVerifyCode] = useState("");
 
   // 多账号：每个平台的账号列表
-  type AccountRow = { id: string; label: string; has_cookie: boolean; last_used_at: string | null };
-  type AccountBook = { strategy: "rotate" | "manual"; active: string | null; accounts: AccountRow[] };
   const [accounts, setAccounts] = useState<Record<string, AccountBook>>({});
   const [newAccount, setNewAccount] = useState<{ platform: PlatformStatus; label: string } | null>(null);
 
@@ -171,69 +196,6 @@ export default function AccountsView() {
     }
   }
 
-  // 扫码登录
-  async function startQrLogin(p: PlatformStatus, headed = false) {
-    setError("");
-    try {
-      const result = await api.startQrLogin(
-        p.platform,
-        headed,
-        accounts[p.platform]?.active ?? undefined,
-      );
-      // headed 默认 true：本机会弹出一个 Chrome 窗口，辅助验证要在那个窗口里做
-      setQrLogin({
-        platform: p,
-        sessionId: result.session_id,
-        qrImage: result.qr_image ?? "",
-        status: result.status,
-        phase: result.phase ?? "qr",
-        hint: result.hint ?? "",
-        verifyKind: result.verify_kind ?? null,
-        headed: result.headed ?? headed,
-      });
-      // 启动轮询
-      pollQrLogin(result.session_id);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function pollQrLogin(sessionId: string) {
-    const interval = setInterval(async () => {
-      try {
-        const status = await api.getQrLoginStatus(sessionId);
-        setQrLogin((prev) => {
-          if (!prev || prev.sessionId !== sessionId) {
-            clearInterval(interval);
-            return prev;
-          }
-          return {
-            ...prev,
-            status: status.status,
-            phase: status.phase ?? prev.phase,
-            hint: status.hint ?? prev.hint,
-            verifyKind: status.verify_kind ?? prev.verifyKind,
-            headed: status.headed ?? prev.headed,
-            qrImage: status.qr_image || prev.qrImage,
-          };
-        });
-        
-        // 登录成功或过期，停止轮询
-        if (status.status === "success" || status.status === "expired") {
-          clearInterval(interval);
-          if (status.status === "success") {
-            // 登录成功，刷新列表
-            await load();
-            // 2秒后关闭弹窗
-            setTimeout(() => setQrLogin(null), 2000);
-          }
-        }
-      } catch (e) {
-        console.error("轮询扫码状态失败", e);
-      }
-    }, 3000);
-  }
-
   return (
     <div className="mx-auto max-w-4xl px-4 py-6 md:px-8 md:py-10">
       <header className="mb-6">
@@ -287,19 +249,12 @@ export default function AccountsView() {
                       {p.has_cookie ? "更新登录态" : "导入登录态"}
                     </button>
                     <button
-                      onClick={() => startQrLogin(p)}
-                      className="rounded-lg bg-emerald-400/15 px-2.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-400/25 disabled:opacity-50"
-                      disabled={busy === `qr:${p.platform}`}
-                    >
-                      📱 扫码登录
-                    </button>
-                    <button
                       onClick={() => startManualLogin(p)}
-                      title="在本机拉起一个常驻 Chrome 窗口，扫码、辅助验证、记住登录都在窗口里做完，登录态自动保存"
-                      className="rounded-lg bg-sky-400/15 px-2.5 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-400/25 disabled:opacity-50"
+                      title="拉起一个 Chrome 窗口：扫码或账号密码登录、辅助验证、记住登录都在窗口里做完，检测到登录凭证自动保存并关窗"
+                      className="rounded-lg bg-emerald-400/15 px-2.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-400/25 disabled:opacity-50"
                       disabled={busy === `manual:${p.platform}`}
                     >
-                      🖥 手动登录
+                      {p.has_cookie ? "重新登录" : "登录"}
                     </button>
                     <button
                       onClick={() => openLogin(p)}
@@ -344,13 +299,32 @@ export default function AccountsView() {
                     >
                       <button
                         onClick={() => run(`acc:${p.platform}`, () => api.activateAccount(p.platform, a.id), load)}
-                        title={a.has_cookie ? "设为当前采集账号" : "这个账号还没登录过"}
+                        title={
+                          a.has_cookie
+                            ? `${a.name || a.label}｜设为当前采集账号`
+                            : `${a.label}｜这个账号还没登录过`
+                        }
                         className="inline-flex items-center gap-1"
                       >
                         {active && <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-hover)]" />}
-                        {a.label}
+                        <AccountAvatar platform={p.platform} account={a} />
+                        <span className="max-w-[10rem] truncate">{a.name || a.label}</span>
                         {!a.has_cookie && <span className="text-[var(--text-3)]">· 未登录</span>}
                       </button>
+                      {a.has_cookie && !a.name && (
+                        <button
+                          onClick={() =>
+                            run(`prof:${p.platform}:${a.id}`, async () => {
+                              await api.refreshAccountProfile(p.platform, a.id);
+                              await load();
+                            })
+                          }
+                          title="从平台抓昵称和头像"
+                          className="text-[var(--text-3)] hover:text-[var(--accent-hover)]"
+                        >
+                          {busy === `prof:${p.platform}:${a.id}` ? "…" : "同步"}
+                        </button>
+                      )}
                       <button
                         onClick={() => startManualLogin(p, a.id)}
                         title="重新登录这个账号"
@@ -536,115 +510,6 @@ export default function AccountsView() {
         </div>
       )}
 
-      {/* 扫码登录弹窗 */}
-      {qrLogin && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-base)] p-6" onClick={() => setQrLogin(null)}>
-          <div className="w-full max-w-sm rounded-xl border border-[var(--separator-soft)] bg-[#171a20] p-5" onClick={(e) => e.stopPropagation()}>
-            <div className="mb-1 flex items-center justify-between">
-              <h3 className="text-base font-medium text-[var(--text-1)]">扫码登录 {qrLogin.platform.label}</h3>
-              <button onClick={() => setQrLogin(null)} className="text-[var(--text-3)] hover:text-[var(--text-2)]">✕</button>
-            </div>
-            <p className="mb-4 text-xs text-[var(--text-3)]">
-              打开{qrLogin.platform.label}手机App → 扫一扫，即可自动登录
-            </p>
-            
-            <div className="flex justify-center py-4">
-              {(qrLogin.phase === "qr" || qrLogin.phase === "scanned") && (
-                <div className="text-center">
-                  {qrLogin.qrImage && (
-                    <img src={qrLogin.qrImage} alt="登录二维码" className="mx-auto h-48 w-48 rounded-lg border border-[var(--separator-soft)]" />
-                  )}
-                  <p className="mt-3 text-xs text-[var(--text-3)]">
-                    {qrLogin.phase === "scanned" ? "📱 已扫码，请在手机上点「确认登录」" : qrLogin.hint || "请使用手机扫码"}
-                  </p>
-                </div>
-              )}
-
-              {qrLogin.phase === "verify" && (
-                <div className="w-full text-center">
-                  {qrLogin.qrImage && (
-                    <img src={qrLogin.qrImage} alt="辅助验证" className="mx-auto max-h-56 rounded-lg border border-[var(--separator-soft)]" />
-                  )}
-                  <p className="mt-3 text-xs text-[var(--accent-hover)]">{qrLogin.hint || "需要完成辅助验证"}</p>
-                  {qrLogin.verifyKind === "sms" ? (
-                    <div className="mt-3 flex justify-center gap-2">
-                      <input
-                        type="text"
-                        value={verifyCode}
-                        onChange={(e) => setVerifyCode(e.target.value)}
-                        placeholder="输入6位验证码"
-                        className="w-32 rounded-lg border border-[var(--separator-soft)] bg-black/30 px-3 py-1.5 text-sm text-[var(--text-1)] outline-none focus:border-text-[var(--accent-hover)]/40"
-                        maxLength={6}
-                      />
-                      <button
-                        onClick={async () => {
-                          if (!verifyCode.trim() || !qrLogin) return;
-                          try {
-                            await fetch(`/api/collection/qr-login/submit-code/${qrLogin.sessionId}`, {
-                              method: "POST",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ code: verifyCode.trim() }),
-                            });
-                            setVerifyCode("");
-                          } catch (e) {
-                            console.error("提交验证码失败", e);
-                          }
-                        }}
-                        className="rounded-lg bg-[var(--accent-hover)] px-3 py-1.5 text-xs font-medium text-black hover:bg-text-[var(--accent-hover)]"
-                      >
-                        提交
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="mt-3 space-y-2">
-                      <p className="text-[11px] leading-relaxed text-[var(--text-3)]">
-                        {qrLogin.headed
-                          ? "请在刚刚弹出的 Chrome 窗口里完成验证（拖动滑块 / 收短信），这里会自动变成登录成功。"
-                          : "无头模式点不了滑块。点下面的按钮，用本机窗口把这一步走完。"}
-                      </p>
-                      {!qrLogin.headed && (
-                        <button
-                          disabled={escalating}
-                          onClick={async () => {
-                            if (!qrLogin) return;
-                            setEscalating(true);
-                            try {
-                              const r = await api.escalateQrLogin(qrLogin.sessionId);
-                              if (!r.ok) setError(r.message);
-                              else setQrLogin((prev) => (prev ? { ...prev, headed: true } : prev));
-                            } catch (e) {
-                              setError(e instanceof Error ? e.message : String(e));
-                            } finally {
-                              setEscalating(false);
-                            }
-                          }}
-                          className="rounded-lg bg-[var(--accent-hover)] px-3 py-1.5 text-xs font-medium text-black disabled:opacity-50"
-                        >
-                          {escalating ? "正在打开窗口…" : "在有头窗口里继续验证"}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {qrLogin.phase === "success" && (
-                <div className="py-8 text-center">
-                  <div className="mb-2 text-4xl">✅</div>
-                  <p className="text-sm text-emerald-300">登录成功！</p>
-                  {qrLogin.hint && <p className="mt-1 text-xs text-[var(--text-3)]">{qrLogin.hint}</p>}
-                </div>
-              )}
-              {qrLogin.phase === "expired" && (
-                <div className="py-8 text-center">
-                  <div className="mb-2 text-4xl">⏰</div>
-                  <p className="text-sm text-rose-300">登录超时或二维码已过期，请关闭后重新发起</p>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

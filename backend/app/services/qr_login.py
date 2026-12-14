@@ -915,6 +915,9 @@ async def _save_manual_cookies(session: dict) -> dict:
         )
         # 存完顺手校验一次，卡片状态直接从"待验证"变成"登录有效"
         asyncio.create_task(_post_save_verify(session["platform"]))
+        # 再顺手把昵称/头像抓回来，账号条上就不是"账号1 / 账号2"了
+        if aid:
+            asyncio.create_task(_post_save_profile(session["platform"], aid))
         return {
             "ok": True,
             "message": f"登录态已保存（{len(lines)} 条 cookie，凭证：{', '.join(hits)}）",
@@ -933,6 +936,17 @@ async def _post_save_verify(platform: str) -> None:
         logger.info("登录态校验结果 %s: %s %s", platform, st.get("status"), st.get("note", ""))
     except Exception:  # noqa: BLE001
         logger.warning("登录态校验异常: %s", platform, exc_info=True)
+
+
+async def _post_save_profile(platform: str, account_id: str) -> None:
+    """登录成功后补昵称/头像，失败只记日志。"""
+    try:
+        from app.media import account_profile
+
+        prof = await account_profile.refresh_profile(platform, account_id)
+        logger.info("账号资料补全 %s/%s: %s", platform, account_id, prof)
+    except Exception:  # noqa: BLE001
+        logger.warning("账号资料补全失败: %s/%s", platform, account_id, exc_info=True)
 
 
 def get_manual_login_status(session_id: str) -> dict:

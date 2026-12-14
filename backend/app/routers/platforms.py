@@ -7,10 +7,13 @@
 - POST   /api/platforms/{platform}/detect    立即检测登录态状态
 - GET    /api/platforms/{platform}/login-url 平台登录地址（供前端跳转）
 """
+import asyncio
+
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from app.media import cookies
+from app.media import account_profile, cookies
 
 router = APIRouter(prefix="/api/platforms", tags=["platforms"])
 
@@ -27,9 +30,14 @@ async def list_platforms():
 @router.post("/{platform}/cookies")
 async def save_platform_cookies(platform: str, body: CookieBody):
     try:
-        return cookies.save_cookies(platform, body.cookies_text)
+        saved = cookies.save_cookies(platform, body.cookies_text)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # 导入粘贴的登录态同样要补昵称/头像，不然账号条还是一串"账号N"
+    aid = saved.get("account_id")
+    if aid:
+        asyncio.create_task(account_profile.refresh_profile(platform, aid))
+    return saved
 
 
 @router.get("/{platform}/accounts")
@@ -57,6 +65,22 @@ async def activate_platform_account(platform: str, account_id: str):
 @router.delete("/{platform}/accounts/{account_id}")
 async def delete_platform_account(platform: str, account_id: str):
     return {"ok": True, **cookies.delete_account(platform, account_id)}
+
+
+@router.post("/{platform}/accounts/{account_id}/refresh-profile")
+async def refresh_platform_account_profile(platform: str, account_id: str):
+    """抓昵称+头像写回账号表（登录成功会自动跑一次，这里给手动补抓用）。"""
+    prof = await account_profile.refresh_profile(platform, account_id)
+    return {"ok": True, "platform": platform, "account_id": account_id, **prof}
+
+
+@router.get("/{platform}/accounts/{account_id}/avatar")
+async def get_platform_account_avatar(platform: str, account_id: str):
+    """账号头像（本地文件出图，避开平台外链防盗链）。"""
+    path = account_profile.avatar_path(platform, account_id)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="还没有头像")
+    return FileResponse(path, media_type=account_profile.avatar_media_type(path))
 
 
 @router.post("/{platform}/strategy")

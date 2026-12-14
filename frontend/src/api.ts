@@ -946,9 +946,38 @@ export const api = {
   getQrLoginStatus: (sessionId: string) =>
     request<QrLoginState>(`/api/collection/qr-login/status/${sessionId}`),
   listAccounts: (platform: string) =>
-    request<{ platform: string; strategy: "rotate" | "manual"; active: string | null; accounts: { id: string; label: string; has_cookie: boolean; created_at: string | null; last_used_at: string | null }[] }>(
-      `/api/platforms/${platform}/accounts`,
+    request<{
+      platform: string;
+      strategy: "rotate" | "manual";
+      active: string | null;
+      accounts: {
+        id: string;
+        label: string;
+        name?: string | null;
+        has_avatar?: boolean;
+        has_cookie: boolean;
+        created_at: string | null;
+        last_used_at: string | null;
+      }[];
+    }>(`/api/platforms/${platform}/accounts`),
+  refreshAccountProfile: (platform: string, accountId: string) =>
+    request<{ ok: boolean; name: string | null; has_avatar: boolean; note?: string }>(
+      `/api/platforms/${platform}/accounts/${accountId}/refresh-profile`,
+      { method: "POST" },
     ),
+  /** 头像要带 token 取，所以拿 blob 转 objectURL；失败返回 null。 */
+  fetchAccountAvatar: async (platform: string, accountId: string): Promise<string | null> => {
+    try {
+      const resp = await fetch(
+        `${BASE}/api/platforms/${platform}/accounts/${accountId}/avatar`,
+        { credentials: "include", headers: authHeader() },
+      );
+      if (!resp.ok) return null;
+      return URL.createObjectURL(await resp.blob());
+    } catch {
+      return null;
+    }
+  },
   createAccount: (platform: string, label?: string) =>
     request<{ ok: boolean; account_id: string }>(`/api/platforms/${platform}/accounts`, {
       method: "POST",

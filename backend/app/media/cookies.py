@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from datetime import UTC, datetime
@@ -107,6 +108,31 @@ def _ensure_accounts(platform: str) -> tuple[dict, dict]:
     return data, rec
 
 
+def set_profile(
+    platform: str,
+    account_id: str,
+    name: str | None = None,
+    has_avatar: bool = False,
+) -> None:
+    """写回昵称/头像标记（取不到就保持原值，别把上次的好数据抹了）。"""
+    data, rec = _ensure_accounts(platform)
+    for a in rec.get("accounts", []):
+        if a["id"] != account_id:
+            continue
+        if name:
+            a["name"] = name
+            # 自动编号的标签（账号1/账号2）拿到真昵称后就换成昵称，
+            # 用户自己起的名字（"主号""测试号"）不动
+            if re.fullmatch(r"账号\d+", a.get("label") or ""):
+                a["label"] = name
+        if has_avatar:
+            a["has_avatar"] = True
+            a["avatar_at"] = _now()
+        data[platform] = rec
+        _save_accounts(data)
+        return
+
+
 def list_accounts(platform: str) -> dict:
     """账号列表（不含 cookie 内容），附带每个账号是否还有文件。"""
     _, rec = _ensure_accounts(platform)
@@ -117,6 +143,8 @@ def list_accounts(platform: str) -> dict:
             {
                 "id": a["id"],
                 "label": a.get("label") or a["id"],
+                "name": a.get("name"),
+                "has_avatar": bool(a.get("has_avatar")),
                 "has_cookie": p.exists() and p.stat().st_size > 0,
                 "created_at": a.get("created_at"),
                 "last_used_at": a.get("last_used_at"),
