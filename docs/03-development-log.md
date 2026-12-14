@@ -798,3 +798,32 @@ run/stop && run/start --no-browser     # 后端改动：新增 ffbin/time_anchor
 - 蓝图 ④ 之后补"我的版本"（一键脚本 + 分镜 + CTA），这是与竞品差距最大的一段
 - 历史 24 条 failed 抽样重跑，确认 UNIQUE/NOT NULL/FK 三类是否已随现版本代码消失
 - 同题对比 `/api/analyses/{id}/compare` 接进蓝图页
+
+## 2026-12-14（采集账号：抖音扫码登录恢复 + 有头窗口登录）
+
+### 问题
+
+抖音二维码登录"扫不出来"不是功能被删，是抖音改版后三处一起坏：
+
+1. 登录弹窗从 `[role="dialog"]` 改成了 `div.douyin_login_new_class`（无 role），原选择器全落空；
+2. 定位失败后退化成**整页截图**，前端弹窗里二维码被缩成看不清；
+3. 点"登录"按钮默认 30 秒超时（按钮被浮层挡住），一次请求被拖到 35 秒；轮询 60 秒也不够有头窗口里慢慢扫码。
+
+### 改动
+
+- `backend/app/services/qr_login.py`
+  - 新增 `_grab_douyin_qr()`：直接截 `#douyin_login_comp_scan_code_qrcode`（180×180），干净、完整、可扫；
+  - 新增 `_douyin_qr_ready()`：二维码是逐格画的，连续两次截图字节数一致才算画完；
+  - `_grab_dialog()` 扩到 `div[class*="douyin_login"]`，并加"含 login 的最大容器"兜底；
+  - 点登录按钮改 `timeout=3000, force=True`，点不动就跳过（不再拖 30 秒）；
+  - 轮询窗口 60s → 180s；
+  - `start_qr_login(platform, headed=False)`：`headed=True` 时 `headless=False`，在本机拉起真窗口让用户直接扫。
+- `backend/app/routers/collection.py`：`POST /api/collection/qr-login/start/{platform}?headed=true`。
+- 前端 `AccountsView.tsx`：每个平台多一个「🖥 窗口登录」按钮；`api.startQrLogin(platform, headed)`。
+
+### 验证
+
+- 实测 `POST .../qr-login/start/douyin`：10.8s 返回，二维码 10.3KB、180×180 完整可扫（原先 437KB 整页图）
+- 轮询 10s 后 `status=waiting`、二维码字节稳定（不再误切"验证码模式"）
+- `tests/test_qr_login.py` 43 项全过（新增弹窗优先、小弹窗忽略、有头启动、轮询弹窗优先 4 项），全量测试全绿，ruff 零告警
+- 前端走查截图：`~/.dsh/workflow/assets/frames-qrlogin-2026-12-14/`

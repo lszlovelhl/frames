@@ -219,10 +219,10 @@ async def manual_search(payload: dict):
 # ---------- 扫码登录 ----------
 
 @router.post("/qr-login/start/{platform}")
-async def start_qr_login(platform: str):
-    """启动扫码登录流程，返回二维码图片。"""
+async def start_qr_login(platform: str, headed: bool = False):
+    """启动扫码登录流程，返回二维码图片；headed=true 时拉起有头浏览器窗口。"""
     try:
-        result = await qr_login.start_qr_login(platform)
+        result = await qr_login.start_qr_login(platform, headed=headed)
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"启动扫码登录失败: {str(e)}")

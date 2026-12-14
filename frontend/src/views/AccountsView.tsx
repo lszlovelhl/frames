@@ -78,10 +78,10 @@ export default function AccountsView() {
   }
 
   // 扫码登录
-  async function startQrLogin(p: PlatformStatus) {
+  async function startQrLogin(p: PlatformStatus, headed = false) {
     setError("");
     try {
-      const result = await api.startQrLogin(p.platform);
+      const result = await api.startQrLogin(p.platform, headed);
       setQrLogin({
         platform: p,
         sessionId: result.session_id,
@@ -183,6 +183,14 @@ export default function AccountsView() {
                       disabled={busy === `qr:${p.platform}`}
                     >
                       📱 扫码登录
+                    </button>
+                    <button
+                      onClick={() => startQrLogin(p, true)}
+                      title="在本机拉起有头浏览器窗口，直接在窗口里扫码/输验证码"
+                      className="rounded-lg bg-[var(--bg-hover)] px-2.5 py-1.5 text-xs text-[var(--text-2)] hover:bg-[var(--bg-active)] disabled:opacity-50"
+                      disabled={busy === `qr:${p.platform}`}
+                    >
+                      🖥 窗口登录
                     </button>
                     <button
                       onClick={() => openLogin(p)}

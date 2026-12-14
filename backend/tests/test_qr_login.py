@@ -32,7 +32,7 @@ class FakeEl:
         self.shots += 1
         return self.shot_bytes
 
-    async def click(self):
+    async def click(self, **_kw):
         self.clicks += 1
 
     async def inner_text(self):
@@ -47,13 +47,15 @@ class FakeEl:
 
 class FakePage:
     def __init__(self, imgs=None, canvases=None, inputs=None, buttons=None,
-                 divs=None, login_btn=None, shot=b"PAGE", query_exc=None):
+                 divs=None, login_btn=None, shot=b"PAGE", query_exc=None,
+                 dialog=None):
         self.imgs = imgs or []
         self.canvases = canvases or []
         self.inputs = inputs or []
         self.buttons = buttons or []
         self.divs = divs or []
         self.login_btn = login_btn
+        self.dialog = dialog
         self.shot = shot
         self.query_exc = query_exc
         self.gotos = []
@@ -74,6 +76,8 @@ class FakePage:
         }.get(sel, [])
 
     async def query_selector(self, sel):
+        if sel == '[role="dialog"]':
+            return self.dialog
         return self.login_btn
 
     async def screenshot(self):
@@ -785,3 +789,66 @@ async def test_check_douyin_httpx_exception_expires(monkeypatch):
     await qr_login._check_login_status("s1")
 
     assert session["status"] == "expired"
+
+
+# ---------------- 登录弹窗优先 / 有头模式（2026-12-14） ----------------
+
+
+async def test_start_douyin_prefers_dialog_container(monkeypatch):
+    """抖音改版后二维码在弹窗里，img 尺寸检测会失效；应先截弹窗容器。"""
+    dialog = FakeEl(520, 560, shot=b"DIALOG")
+    qr = FakeEl(180, 180, shot=b"QR")
+    page = FakePage(imgs=[qr], login_btn=FakeEl(text="登录"), dialog=dialog)
+    install_playwright(monkeypatch, FakePlaywright(FakeBrowser(FakeContext(page))))
+    fake_async = install_async(monkeypatch)
+
+    out = await qr_login.start_qr_login("douyin")
+    fake_async.close()
+
+    assert out["qr_image"] == data_url(b"DIALOG")
+    assert dialog.shots == 1 and qr.shots == 0
+
+
+async def test_start_douyin_tiny_dialog_ignored(monkeypatch):
+    """弹窗盒子太小（不是真弹窗）时退回二维码 img。"""
+    dialog = FakeEl(120, 120, shot=b"TINYDIALOG")
+    qr = FakeEl(180, 180, shot=b"QR")
+    page = FakePage(imgs=[qr], dialog=dialog)
+    install_playwright(monkeypatch, FakePlaywright(FakeBrowser(FakeContext(page))))
+    fake_async = install_async(monkeypatch)
+
+    out = await qr_login.start_qr_login("douyin")
+    fake_async.close()
+
+    assert out["qr_image"] == data_url(b"QR")
+    assert dialog.shots == 0
+
+
+async def test_start_headed_launches_headed_browser(monkeypatch):
+    """headed=True 要拉起有头窗口，headless 必须为 False。"""
+    page = FakePage(imgs=[FakeEl(200, 200, shot=b"QR")])
+    browser = FakeBrowser(FakeContext(page))
+    install_playwright(monkeypatch, FakePlaywright(browser))
+    fake_async = install_async(monkeypatch)
+
+    out = await qr_login.start_qr_login("douyin", headed=True)
+    fake_async.close()
+
+    assert browser.launch_kw["headless"] is False
+    assert out["status"] == "waiting"
+
+
+async def test_check_douyin_refresh_prefers_dialog(monkeypatch):
+    """轮询阶段同样优先截弹窗，避免整页截图缩成看不清。"""
+    dialog = FakeEl(520, 560, shot=b"REFRESH_DIALOG")
+    page = FakePage(imgs=[FakeEl(180, 180, shot=b"QR")], dialog=dialog)
+    context = FakeContext(page, cookies=[])
+    browser = FakeBrowser(context)
+    session = make_session(page=page, browser=browser, context=context, platform="douyin")
+    qr_login._active_sessions["s1"] = session
+    install_async(monkeypatch)
+
+    await qr_login._check_login_status("s1")
+
+    assert session["qr_image"] == data_url(b"REFRESH_DIALOG")
+

@@ -12,7 +12,110 @@ logger = logging.getLogger(__name__)
 _active_sessions: dict[str, dict] = {}
 
 
-async def start_qr_login(platform: str) -> dict:
+# 登录弹窗容器候选选择器（抖音改版后二维码在弹窗里，img 尺寸检测容易失效）
+_DIALOG_SELECTORS = (
+    '[role="dialog"]',
+    '.login-modal',
+    '#login-panel',
+    '.douyin-login__content',
+    # 抖音现网实测：登录弹窗容器 class 形如 douyin_login_new_class（无 role）
+    'div[class*="douyin_login"]',
+)
+
+
+# 抖音二维码节点（现网实测 id）：尺寸稳定在 180x180，等它画稳再截弹窗
+_DOUYIN_QR_SELECTORS = (
+    '#douyin_login_comp_scan_code_qrcode',
+    '#animate_qrcode_container',
+)
+
+
+async def _grab_douyin_qr(page):
+    """截抖音二维码节点本身：180x180、清晰完整，比截弹窗稳。"""
+    for sel in _DOUYIN_QR_SELECTORS:
+        try:
+            el = await page.query_selector(sel)
+        except Exception:  # noqa: BLE001
+            el = None
+        if not el:
+            continue
+        try:
+            box = await el.bounding_box()
+            if not box or box.get("width", 0) < 120:
+                continue
+            return await el.screenshot()
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+async def _douyin_qr_ready(page, tries: int = 12, gap: float = 0.7) -> bool:
+    """轮询二维码节点，连续两次截图字节数一致才算画完（逐格绘制会一直变大）。"""
+    last_len, stable = 0, 0
+    for _ in range(tries):
+        shot = None
+        for sel in _DOUYIN_QR_SELECTORS:
+            try:
+                el = await page.query_selector(sel)
+            except Exception:  # noqa: BLE001
+                el = None
+            if not el:
+                continue
+            try:
+                box = await el.bounding_box()
+                if not box or box.get("width", 0) < 120:
+                    continue
+                shot = await el.screenshot()
+                break
+            except Exception:  # noqa: BLE001
+                continue
+        if shot:
+            if last_len and len(shot) == last_len:
+                stable += 1
+                if stable >= 1 and len(shot) > 8000:
+                    return True
+            else:
+                stable = 0
+            last_len = len(shot)
+        await asyncio.sleep(gap)
+    return False
+
+
+async def _grab_dialog(page):
+    """截登录弹窗容器本身，比整页截图可读得多；拿不到返回 None。"""
+    for sel in _DIALOG_SELECTORS:
+        try:
+            el = await page.query_selector(sel)
+        except Exception:  # noqa: BLE001
+            continue
+        if not el:
+            continue
+        try:
+            box = await el.bounding_box()
+            if not box or box.get("width", 0) < 240 or box.get("height", 0) < 240:
+                continue
+            return await el.screenshot()
+        except Exception:  # noqa: BLE001
+            continue
+    # 兜底：站内 class 随便改的时候，按"含 login 的最大容器"找
+    best, best_area = None, 0
+    try:
+        for el in await page.query_selector_all('div[class*="login"]'):
+            box = await el.bounding_box()
+            if not box:
+                continue
+            area = box.get("width", 0) * box.get("height", 0)
+            if area < 240 * 240 or area <= best_area:
+                continue
+            best, best_area = el, area
+        if best:
+            return await best.screenshot()
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+async def start_qr_login(platform: str, headed: bool = False) -> dict:
     """启动扫码登录流程，返回会话ID和二维码图片。"""
     session_id = uuid.uuid4().hex
     
@@ -40,7 +143,7 @@ async def start_qr_login(platform: str) -> dict:
         pw = await async_playwright().start()
         browser = await pw.chromium.launch(
             channel="chrome",
-            headless=True,
+            headless=not headed,  # headed=True 时拉起有头窗口，由用户直接扫码
             args=[
                 '--disable-blink-features=AutomationControlled',  # 反自动化检测
                 '--no-sandbox',
@@ -103,51 +206,49 @@ async def start_qr_login(platform: str) -> dict:
             if not qr_bytes:
                 qr_bytes = await page.screenshot()
         elif platform == "douyin":
-            # 抖音：先点登录按钮，弹出登录弹窗
+            # 抖音：登录弹窗容器优先。点登录按钮只做短超时尝试——
+            # 首页那个按钮常被浮层挡住，默认 30 秒超时会把整次请求拖死。
+            qr_bytes = None
             try:
-                # 等页面加载完，找登录按钮
-                await asyncio.sleep(2)
-                # 尝试点登录按钮
-                login_btn = await page.query_selector('div:has-text("登录"), button:has-text("登录")')
-                if login_btn:
-                    await login_btn.click()
-                
-                # 等二维码出现，最多等10秒
-                qr_bytes = None
-                for wait_i in range(10):
+                # 弹窗刚出来时二维码位置只有抖音 logo 占位，真码是逐格画上去的。
+                # 先等二维码节点画稳，再截整个弹窗（保住"扫码/验证码"两个页签）。
+                # 二维码节点要逐格画，等它画稳再截；先要干净的二维码本身，
+                # 拿不到再退回整个弹窗（保住"扫码 / 验证码"两个页签的上下文）
+                await _douyin_qr_ready(page)
+                qr_bytes = await _grab_douyin_qr(page) or await _grab_dialog(page)
+                if not qr_bytes:
+                    btn = await page.query_selector('button:has-text("登录"), div:has-text("登录")')
+                    if btn:
+                        try:
+                            await btn.click(timeout=3000, force=True)
+                        except Exception as e:  # noqa: BLE001
+                            logger.info("抖音登录按钮点击未生效：%s", str(e)[:80])
+                for _ in range(10):
+                    if qr_bytes:
+                        break
                     await asyncio.sleep(1)
-                    # 从弹窗里找正方形二维码
-                    imgs = await page.query_selector_all("img")
-                    best_qr = None
-                    best_score = 0
-                    for img in imgs:
+                    qr_bytes = await _grab_dialog(page)
+                    if qr_bytes:
+                        break
+                    best_qr, best_score = None, 0
+                    for img in await page.query_selector_all("img"):
                         box = await img.bounding_box()
                         if not box:
                             continue
                         w, h = box["width"], box["height"]
-                        if w < 150 or h < 150 or w > 250 or h > 250:
-                            continue
-                        if abs(w - h) > w * 0.1:
+                        if w < 150 or h < 150 or w > 250 or h > 250 or abs(w - h) > w * 0.1:
                             continue
                         score = 100 - abs(w - 180)
                         if score > best_score:
-                            best_score = score
-                            best_qr = img
-                    
+                            best_score, best_qr = score, img
                     if best_qr:
                         qr_bytes = await best_qr.screenshot()
                         break
-                
-                # 找不到试canvas
-                if not qr_bytes:
-                    canvases = await page.query_selector_all("canvas")
-                    for c in canvases:
+                    for c in await page.query_selector_all("canvas"):
                         box = await c.bounding_box()
                         if box and 150 < box["width"] < 250:
                             qr_bytes = await c.screenshot()
                             break
-                
-                # 都找不到才整页截图
                 if not qr_bytes:
                     qr_bytes = await page.screenshot()
             except Exception as e:
@@ -192,7 +293,7 @@ async def _check_login_status(session_id: str):
     platform = session["platform"]
     
     try:
-        for i in range(60):  # 最多等60秒
+        for i in range(180):  # 最多等180秒（有头窗口里扫码/短信可能更慢）
             await asyncio.sleep(1)
             
             # 每3秒刷新一次二维码（B站二维码会自动刷新）
@@ -234,12 +335,10 @@ async def _check_login_status(session_id: str):
                         if not qr_bytes:
                             qr_bytes = await page.screenshot()
                     elif platform == "douyin":
-                        # 抖音：从登录弹窗里找正方形二维码
-                        qr_bytes = None
-                        imgs = await page.query_selector_all("img")
-                        best_qr = None
+                        # 抖音：优先截二维码节点（清晰完整），其次截弹窗容器，最后才找 img
+                        qr_bytes = await _grab_douyin_qr(page) or await _grab_dialog(page)
                         best_score = 0
-                        for img in imgs:
+                        for img in ([] if qr_bytes else await page.query_selector_all("img")):
                             box = await img.bounding_box()
                             if not box:
                                 continue
@@ -253,10 +352,7 @@ async def _check_login_status(session_id: str):
                             score = 100 - abs(w - 180)
                             if score > best_score:
                                 best_score = score
-                                best_qr = img
-                        
-                        if best_qr:
-                            qr_bytes = await best_qr.screenshot()
+                                qr_bytes = await img.screenshot()
                         
                         # 找不到试canvas
                         if not qr_bytes:
