@@ -115,8 +115,45 @@ async def _grab_dialog(page):
     return None
 
 
-async def start_qr_login(platform: str, headed: bool = False) -> dict:
-    """启动扫码登录流程，返回会话ID和二维码图片。"""
+
+# 「是否保存登录」弹窗的按钮候选：不点「是」，浏览器 profile 不持久化登录态
+_SAVE_LOGIN_BUTTONS = ("是", "保存", "确定", "好的")
+
+
+async def _confirm_save_login(page) -> bool:
+    """点掉抖音登录成功后的「是否保存登录」弹窗。
+
+    这个弹窗不点「是」，浏览器不会记住登录态，下次打开还是未登录；所以它是
+    流程必经一步，不是清理动作。找不到弹窗返回 False，由上层照常落盘 cookie。
+    """
+    for text in _SAVE_LOGIN_BUTTONS:
+        for sel in (
+            f'button:has-text("{text}")',
+            f'div[role="button"]:has-text("{text}")',
+            f'div[class*="btn"]:has-text("{text}")',
+        ):
+            try:
+                btn = await page.query_selector(sel)
+                if not btn or not await btn.is_visible():
+                    continue
+                label = (await btn.inner_text()).strip()
+                if not label or len(label) > 6:
+                    continue
+                await btn.click(timeout=2000)
+                logger.info("已点击保存登录按钮: %s", label)
+                return True
+            except Exception:  # noqa: BLE001
+                continue
+    return False
+
+
+async def start_qr_login(platform: str, headed: bool = True) -> dict:
+    """启动扫码登录流程，返回会话ID和二维码图片。
+
+    **必须是有头模式**：无头截出来的二维码是静态图，跟页面里定时刷新的实时码不同步，
+    手机扫上去只会提示「二维码已失效」。有头时窗口里的码才是实时的，用户可以直接
+    对着窗口扫，截图只作为辅助展示。``headed=False`` 仅保留给自动化测试。
+    """
     session_id = uuid.uuid4().hex
     
     # 登录URL配置
@@ -432,13 +469,22 @@ async def _check_login_status(session_id: str):
                         pass
             
             if login_success:
-                await asyncio.sleep(2)  # 等cookie加载完整
-                
+                await asyncio.sleep(1.5)  # 等cookie加载完整
+
+                # 抖音登录成功后常弹「是否保存登录」：点「是」才会让浏览器记住登录态
+                save_clicked = False
+                if platform == "douyin":
+                    save_clicked = await _confirm_save_login(page)
+                    if save_clicked:
+                        await asyncio.sleep(1.0)
+                        cookies = await session["context"].cookies()
+
                 # 导出cookie
                 cookie_text = _cookies_to_netscape(cookies)
-                
+
                 # 保存
                 cookie_store.save_cookies(platform, cookie_text)
+                session["save_login_clicked"] = save_clicked
                 
                 session["status"] = "success"
                 logger.info(f"扫码登录成功: {platform}")
@@ -471,7 +517,8 @@ def get_qr_login_status(session_id: str) -> dict:
         "session_id": session_id,
         "status": session["status"],
         "platform": session["platform"],
-        "qr_image": session.get("qr_image"),  # 最新的二维码截图
+        "qr_image": session.get("qr_image"),  # 最新的二维码截图（有头窗口里才是实时的）
+        "save_login_clicked": session.get("save_login_clicked"),
     }
 
 

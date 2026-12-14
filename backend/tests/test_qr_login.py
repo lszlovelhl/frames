@@ -279,6 +279,7 @@ def test_get_status_known_session():
         "status": "scanning",
         "platform": "bilibili",
         "qr_image": "data:x",
+        "save_login_clicked": None,
     }
 
 
@@ -317,7 +318,8 @@ async def test_start_bilibili_picks_best_square_img(monkeypatch):
     # 反自动化：关 webdriver 标志 + 指定 chrome channel
     assert "webdriver" in session["context"].init_scripts[0]
     assert browser.launch_kw["channel"] == "chrome"
-    assert browser.launch_kw["headless"] is True
+    # 扫码必须是有头：无头截图里的码与页面实时码不同步，扫了必然失效
+    assert browser.launch_kw["headless"] is False
     assert session["context"].new_context_kw["viewport"] == {"width": 1280, "height": 800}
     assert page.gotos[0][0] == "https://passport.bilibili.com/login"
     assert page.gotos[0][1]["wait_until"] == "domcontentloaded"
