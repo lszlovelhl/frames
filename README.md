@@ -166,6 +166,7 @@ frames/
 | [docs/04-data-model.md](docs/04-data-model.md) | 数据库模型 |
 | [docs/05-points-billing.md](docs/05-points-billing.md) | 点数计费与防亏损（含免计费开关） |
 | [docs/13-app-launcher.md](docs/13-app-launcher.md) | 类 app 启动体验：单端口托管 + 启动器 |
+| [docs/14-拆解蓝图-设计.md](docs/14-拆解蓝图-设计.md) | **拆解蓝图**：一页式五块输出（钩子/骨架/节奏/抄什么/数据参照系）与取舍口径 |
 
 > 断点续传第一入口：先读 `docs/03-development-log.md` 最新记录，确认当前进度与下一步。
 

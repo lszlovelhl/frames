@@ -33,6 +33,7 @@ AIGC:
 | [11-local-packaging.md](11-local-packaging.md) | 本地单体打包方案（SQLite + 脚本骨架） | 打包/发布调整时 |
 | [12-windows-smoke-checklist.md](12-windows-smoke-checklist.md) | Windows 冒烟待测清单（阶段④配套，W1–W22） | Windows 实机/VM 验证时 |
 | [13-app-launcher.md](13-app-launcher.md) | 类 app 启动体验：单端口托管 + 跨平台启动器 + 双击入口 | 启动方式/入口脚本调整时 |
+| [14-拆解蓝图-设计.md](14-拆解蓝图-设计.md) | 拆解蓝图：为何做、竞品口径、五块输出契约、折叠/规整/未成型/抽帧四条硬规则 | 拆解输出形态调整时 |
 
 > 数据库现状：默认已切换为本地 SQLite（`backend/data/frames.db`，PG 仅旧库迁移用），素材采用 A+B 清理策略（拆解后清理大原片）。2026-09-09 的大改动清单见 [03-development-log.md](03-development-log.md) 当日小节。
 

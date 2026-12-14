@@ -27,7 +27,14 @@ from app.db import get_session
 from app.media import platform as platform_mod
 from app.media.cleanup import POLICY_AUTO, cleanup_video
 from app.media.downloader import DownloadBlocked, download
-from app.services import billing, breakdown_jobs, peer_compare, structure_roles, zoom_windows
+from app.services import (
+    billing,
+    blueprint,
+    breakdown_jobs,
+    peer_compare,
+    structure_roles,
+    zoom_windows,
+)
 from app.services.analysis import (
     active_job,
     analysis_result,
@@ -533,6 +540,19 @@ async def get_analysis(
     """单次拆解结果（承载表：breakdown_jobs；结果现场聚合自三层分库）。"""
     job = await _job_or_404(db, analysis_id)
     return await analysis_result(db, job)
+
+
+@router.get("/api/analyses/{analysis_id}/blueprint")
+async def analysis_blueprint(
+    analysis_id: str, db: AsyncSession = Depends(get_session)
+):
+    """拆解蓝图（一页式）：钩子 / 骨架 / 节奏 / 可复用元素 / 数据参照系。
+
+    与 `/api/analyses/{id}` 的区别：那个是全量证据（给机器和排障看），
+    这个只留"能改变下一条视频"的信息，段数硬上限 6，其余收进 internal。
+    """
+    job = await _job_or_404(db, analysis_id)
+    return await blueprint.build(db, job)
 
 
 @router.get("/api/analyses/{analysis_id}/compare")

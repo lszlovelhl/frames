@@ -210,6 +210,95 @@ export interface ZoomWindowsResult {
   signals: Record<string, unknown>;
 }
 
+export interface BlueprintBlock {
+  seq: number;
+  role: string;
+  title: string;
+  start_ms: number;
+  end_ms: number;
+  start: string;
+  duration_ms: number;
+  duration_pct: number;
+  purpose: string;
+  key_line: string;
+  closing_line: string;
+  sentence_count: number;
+  sentence_density: number;
+  merged_from: number;
+}
+
+export interface BlueprintResult {
+  analysis_id: string;
+  status: string;
+  video: {
+    id: string;
+    title: string;
+    platform: string;
+    author: string;
+    cover: string;
+    duration_ms: number;
+    duration: string;
+  } | null;
+  verdict: {
+    one_liner: string;
+    genre: string;
+    audience: string;
+    duration: string;
+    turns: number;
+    emotion_peak: { at: string; ms: number; line: string } | null;
+    sentence_count: number;
+    segment_count: number;
+  };
+  hook: {
+    start: string;
+    window_ms: number;
+    quote: string;
+    visual: string;
+    text_overlay: string;
+    hook_type: string;
+    pattern: string;
+    why: string;
+  };
+  skeleton: BlueprintBlock[];
+  pacing: {
+    has_data: boolean;
+    reliable?: boolean;
+    cut_count: number;
+    avg_shot_ms: number | null;
+    avg_shot: string;
+    fast_cut_count: number;
+    fast_cuts: { at: string; ms: number; span_ms: number }[];
+    cut_per_minute: number;
+    pace_label: string;
+    note: string;
+  };
+  reusable: {
+    hooks: { name: string; type: string; pattern: string }[];
+    copies: { type: string; pattern: string; example: string }[];
+    quotes: { text: string; rewrite: string }[];
+  };
+  data: {
+    platform: string;
+    items: { key: string; label: string; value: number }[];
+    has_data: boolean;
+    note: string;
+  };
+  gaps: string[];
+  internal: {
+    quality: {
+      passed: boolean;
+      score: number | null;
+      threshold: number | null;
+      critical_failed: string[];
+      failed_checks: { key: string; label: string }[];
+    };
+    verbatim_rate: number | null;
+    verdict_count: number;
+    warnings: string[];
+  };
+  share_line: string;
+}
+
 export interface VideoStatsComment {
   comment_id: string;
   user_name: string;
@@ -724,6 +813,9 @@ export const api = {
       `/api/analyses/${analysisId}/zoom?max_windows=${maxWindows}`,
     ),
   getAnalysis: (analysisId: string) => request<AnalysisResult>(`/api/analyses/${analysisId}`),
+  /** 拆解蓝图：一页式（钩子/骨架/节奏/可复用/数据），段数硬上限 6 */
+  getBlueprint: (analysisId: string) =>
+    request<BlueprintResult>(`/api/analyses/${analysisId}/blueprint`),
   getVideoDetail: (videoId: string) =>
     request<VideoItem & { detail: VideoDetail; stats?: VideoStatsView }>(`/api/videos/${videoId}/detail`),
   reviewElement: (elementId: string, action: "accept" | "reject" | "adjust", patch?: Partial<Pick<ElementInfo, "category" | "name" | "description" | "formula">>) =>

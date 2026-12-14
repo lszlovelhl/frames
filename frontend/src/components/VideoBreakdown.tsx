@@ -4,6 +4,7 @@ import { SegmentsPanel } from "./ResultPanels";
 import { ZoomPanel } from "./ZoomPanel";
 import { AnnotationPanel } from "./AnnotationPanel";
 import { PeerComparePanel } from "./PeerComparePanel";
+import BlueprintView from "./BlueprintView";
 
 /* ---------------- 工具 ---------------- */
 function fmt(ms: number): string {
@@ -895,7 +896,7 @@ export default function VideoBreakdown({ video, result, onCreateWithElements }: 
 
   const segments = useMemo(() => result.layers.find((l) => l.layer === 3)?.segments ?? [], [result]);
   const notes = useMemo(() => result.layers.find((l) => l.layer === 4)?.notes ?? [], [result]);
-  const [activeTab, setActiveTab] = useState<"script" | "curve" | "segments" | "elements" | "transcript" | "storyboard" | "compare" | "annotation" | "other">("script");
+  const [activeTab, setActiveTab] = useState<"blueprint" | "script" | "curve" | "segments" | "elements" | "transcript" | "storyboard" | "compare" | "annotation" | "other">("blueprint");
   const l2c = useMemo(() => (result.layers.find((l) => l.layer === 2)?.content ?? {}) as Record<string, unknown>, [result]);
   const videoUrl = video.media?.video_url ? `${BASE}${video.media.video_url}` : null;
 
@@ -1068,8 +1069,9 @@ export default function VideoBreakdown({ video, result, onCreateWithElements }: 
       {/* 右列：五层拆解内容（编导视角 tab 切换） */}
       <div className="min-w-0 space-y-4">
         {/* tab 导航 */}
-        <div className="flex gap-1 border-b border-[var(--separator-soft)] pb-1">
+        <div className="flex gap-1 overflow-x-auto border-b border-[var(--separator-soft)] pb-1">
           {([
+            ["blueprint", "蓝图"],
             ["script", "完整脚本"],
             ["curve", "情绪曲线"],
             ["segments", "段落分析"],
@@ -1083,7 +1085,7 @@ export default function VideoBreakdown({ video, result, onCreateWithElements }: 
             <button
               key={key}
               onClick={() => setActiveTab(key)}
-              className={`rounded-t px-3 py-1.5 text-xs transition ${
+              className={`shrink-0 whitespace-nowrap rounded-t px-3 py-1.5 text-xs transition ${
                 activeTab === key
                   ? "bg-text-[var(--accent)]/10 text-[var(--accent-hover)] border-b-2 border-text-[var(--accent)]"
                   : "text-[var(--text-3)] hover:text-[var(--text-2)]"
@@ -1095,6 +1097,9 @@ export default function VideoBreakdown({ video, result, onCreateWithElements }: 
         </div>
 
         {/* tab 内容 */}
+        {activeTab === "blueprint" && (
+          <BlueprintView analysisId={result.id} onSeek={seekTo} />
+        )}
         {activeTab === "script" && (
           <FullScriptPanel
             fullScript={result.full_script}

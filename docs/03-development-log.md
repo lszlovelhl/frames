@@ -771,3 +771,30 @@ run/stop && run/start --no-browser     # 后端改动：新增 ffbin/time_anchor
 - 标完第一条基准片，跑 `eval_holdout.py` 拿第一版召回 / 精度
 - 冻结一批可复现基准集（18 条有结构的片子只剩 1 条有本地文件）
 - 窗口内视觉复看；外网改固定域名或正式部署
+
+## 2026-12-14（拆解蓝图：从"拆得全"到"抄得走"）
+
+> 设计与取舍全文见 [`14-拆解蓝图-设计.md`](14-拆解蓝图-设计.md)。
+
+### 本轮完成
+
+1. 数据体检（`backend/data/frames.db`）：平台 bilibili 59 / douyin 13；任务 done 44 / failed 24（35%）；44 条 done 里 26 条对应 script 无段（59% 空壳）；段数 3~39 极不稳定；单条 evidence 21 个顶层键、44~50 条 verdict。失败原因全部是工程问题，不是模型能力。
+2. 竞品口径收敛：蝉妈妈/飞瓜靠数据背书"这条确实爆了"；TransClipper/Karmo/ClipDecode/Apify 统一输出 Hook + 结构 + 切点 + "我的版本"，没有一个输出 40+ 字段、50 条自校验。
+3. 新增只读聚合层 `backend/app/services/blueprint.py`（`SEG_CAP=6`、`HOOK_WINDOW_MS=5000`、`FAST_CUT_MS=1000`），把 L1–L5 产物折成一页五块：钩子 / 结构骨架 / 节奏 / 可复用元素 / 数据参照系，附 gaps 与内部质检。
+4. 新增接口 `GET /api/analyses/{analysis_id}/blueprint`（在 `/compare` 之前注册）。
+5. 前端新增 `BlueprintView.tsx`，设为拆解详情默认 tab「蓝图」；tab 条改横向滚动避免逐字换行；折叠文案只在真合并时显示原始段数。
+6. 三条硬规则落地：折叠上限 + 钩子保护；时间轴规整（原始段重叠占 81%+63% → 规整后合计 99.9%）；结构未成型按时间均分 6 段并写明要重切段；抽帧不冒充切点（`avg_cut_ms>8000` 判不可靠）。
+
+### 验证
+
+- `pytest tests/test_blueprint.py -q` → 13 passed
+- `curl /api/analyses/6c6096fb-.../blueprint` → 6 块骨架、钩子"结果前置"、share_line 可发群
+- Playwright 走查「这次是真玩爽了」：蓝图页左侧播放器 + 右侧五块渲染正常，质检通过 100；截图 `~/.dsh/workflow/assets/frames-blueprint-2026-12-14/`
+- `npm run build` 成功（`index-*.js` 约 500 kB）
+
+### 下一步
+
+- 抖音优先供给：cookie 已 expired（10-09），需重新登录取 cookie；或加对标账号订阅；或明确只保 B 站
+- 蓝图 ④ 之后补"我的版本"（一键脚本 + 分镜 + CTA），这是与竞品差距最大的一段
+- 历史 24 条 failed 抽样重跑，确认 UNIQUE/NOT NULL/FK 三类是否已随现版本代码消失
+- 同题对比 `/api/analyses/{id}/compare` 接进蓝图页
