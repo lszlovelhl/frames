@@ -58,6 +58,12 @@ export default function LoginView() {
             ))}
           </div>
 
+          {mode === "register" && (
+            <p className="mb-3 rounded-[12px] bg-[var(--bg-card-hi)] px-3.5 py-2.5 text-[11.5px] leading-relaxed text-[var(--text-2)]">
+              外网模式下注册默认关闭（防止陌生人触发拆解烧额度）。需要账号找管理员要，拿到后回到「登录」页填。
+            </p>
+          )}
+
           <div className="space-y-3">
             <input
               value={username}

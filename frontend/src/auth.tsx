@@ -55,7 +55,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         persist({ token: data.token, user_id: data.user_id, username: data.username });
         return null;
       }
-      return data?.message || "操作失败";
+      // 后端有两种错误体：业务失败给 message，接口拦截给 detail（如注册已关闭）
+      return data?.message || data?.detail || "操作失败（服务端没给原因）";
     } catch {
       return "网络错误，请确认后端已启动";
     }
