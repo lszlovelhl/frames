@@ -173,12 +173,24 @@ _GATE = os.getenv("FRAMES_GATE", "").strip()
 _GATE_PUBLIC = ("/api/health", "/favicon.ico")
 
 
+def _is_local(request) -> bool:
+    """本机自己访问不用口令。
+
+    注意隧道进来的请求源地址也是 127.0.0.1（cloudflared 转发），所以不能只看
+    IP：cloudflared 会给每个外部请求加 CF-Connecting-IP，本机浏览器没有这个头。
+    """
+    host = request.client.host if request.client else ""
+    if host not in ("127.0.0.1", "::1", "localhost"):
+        return False
+    return not request.headers.get("cf-connecting-ip")
+
+
 @app.middleware("http")
 async def _gate(request, call_next):
     if not _GATE:
         return await call_next(request)
     path = request.url.path
-    if path in _GATE_PUBLIC or path.startswith("/assets"):
+    if path in _GATE_PUBLIC or path.startswith("/assets") or _is_local(request):
         return await call_next(request)
 
     q = request.query_params.get("g", "")
