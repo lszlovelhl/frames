@@ -860,6 +860,8 @@ export default function VideoBreakdown({ video, result, onCreateWithElements }: 
   const [elements, setElements] = useState<ElementInfo[]>([]);
   const [statsView, setStatsView] = useState<VideoStatsView | null>(null);
   const [currentMs, setCurrentMs] = useState(0);
+  /** 播放器实际能播到的时长；本地副本被裁过时，别拿原片时长误导标注 */
+  const [playedMs, setPlayedMs] = useState<number | null>(null);
   // 左列播放器收窄为竖条：rail=true 后鼠标移入临时展开、移出折叠；点击可固定展开
   const [rail, setRail] = useState(false);
   const [hoverOpen, setHoverOpen] = useState(false);
@@ -1017,6 +1019,9 @@ export default function VideoBreakdown({ video, result, onCreateWithElements }: 
                   preload="metadata"
                   className="aspect-video w-full bg-black"
                   onTimeUpdate={(e) => setCurrentMs(e.currentTarget.currentTime * 1000)}
+                  onLoadedMetadata={(e) =>
+                    setPlayedMs(Math.round(e.currentTarget.duration * 1000) || null)
+                  }
                   onSeeked={(e) => setCurrentMs(e.currentTarget.currentTime * 1000)}
                 />
               ) : (
@@ -1025,7 +1030,12 @@ export default function VideoBreakdown({ video, result, onCreateWithElements }: 
 
               <div className="space-y-3 p-3">
                 <div className="flex flex-wrap gap-2 text-[11px] text-[var(--text-3)]">
-                  {video.duration_ms != null ? <span>时长 {fmt(video.duration_ms)}</span> : null}
+                  {video.duration_ms != null ? (
+                    <span>
+                      时长 {fmt(playedMs ?? video.duration_ms)}
+                      {playedMs && Math.abs(playedMs - video.duration_ms) > 3000 ? "（本地副本）" : ""}
+                    </span>
+                  ) : null}
                   {video.media?.bpm ? <span>BPM {video.media.bpm}</span> : null}
                   {detail ? <span>{detail.frames.length} 关键帧</span> : null}
                   {video.media?.has_transcript ? <span>含转写</span> : null}
