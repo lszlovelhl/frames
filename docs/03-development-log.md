@@ -968,3 +968,16 @@ run/stop && run/start --no-browser     # 后端改动：新增 ffbin/time_anchor
 - `pytest -q` 全绿，新增 `tests/test_account_profile.py` 6 项：Netscape 解析、无 cookie 说明、昵称写回、失败不覆盖旧昵称、头像落地、自动编号标签被昵称替换。
 - `ruff check app tests` 零告警；`npm run build` 通过。
 - Playwright 走查：账号页只剩「登录 / 重新登录」，无「扫码登录」按钮，控制台无报错；抖音 chip 已显示头像与「卓栗点🌰」。
+
+## 2026-12-14（夜）删掉「液态玻璃强度」这个假旋钮
+
+用户的原话：「界面质感滑动条使用的时候没有实际效果……原本希望能达到的液态玻璃效果并没有实现，现在仍然是毛玻璃的，所以也就没有存在的价值」。实测下来这个判断是对的，而且比"效果不明显"更彻底：
+
+- `applyGlass()` 确实在改 CSS 变量（20 → `--glass-blur:14px / alpha .068`，100 → `40px / .180`），探针能读到。
+- 但**桌面端根本没有 `.liquid-glass` 元素**——玻璃只用在移动端的顶栏、底部 Tab Bar 和聊天气泡上。也就是说在桌面设置页拖这个滑块，改的是一堆没人用的变量。
+- 即使在移动端，14→40px 的模糊差在深色背景上肉眼几乎分不出；`backdrop-filter` 只能模糊，不能像 iOS 26 那样把背景像素掰弯，所以"液态"这层从来没成立过，剩下的是毛玻璃。
+- 真要做出折射，得把背景复制一份进 SVG `feDisplacementMap` 或 WebGL 着色器逐帧形变，滚动时开销大、还得和滚动同步——不是调个模糊半径能到的。上一轮删掉的那个 `#lq-lens` 折射滤镜就是这条路，它把蓝色推成紫色，反而更难看。
+
+处置：删掉设置页的「界面质感」整块、`LiquidSlider` 组件、`.liquid-slider` 全部样式，玻璃保持固定一档（`--glass-blur:28px / alpha .10 / saturate 190%`）。少一个旋钮，也少一处"调了没用"的困惑。
+
+验证：`npm run build` 通过；Playwright 走查系统设置页 `input[type=range]` 数量为 0，控制台无报错。
